@@ -42,7 +42,7 @@ TrackingWheel(pros::MotorGroup* motors, float wheelDiameter, float offset, float
 
 ```cpp
 void reset();                 // zero the encoder
-float getDistanceTraveled();  // inches since last reset
+float getDistanceTraveled();  // inches since last reset; NaN if the sensor can't be read
 float getOffset() const;      // the configured offset
 ```
 
