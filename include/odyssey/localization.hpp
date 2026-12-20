@@ -166,7 +166,15 @@ std::optional<LocalizationConfig> getLocalizationConfig();
 /** Initialize at raw odometry and start the independent periodic task. */
 bool startLocalization();
 
-/** Stop filter updates. Raw odometry immediately becomes the output pose. */
+/**
+ * Stop filter updates. Raw odometry immediately becomes the output pose.
+ *
+ * Waits for an update in progress, so when it returns the service no longer
+ * reads the distance sensors (they may be destroyed). The status then reports
+ * LocalizationState::UNINITIALIZED with no per-sensor results and raw
+ * odometry as every pose, and getLocalizedPose() returns raw odometry,
+ * until startLocalization() runs again.
+ */
 void stopLocalization();
 
 /** Reinitialize the filter at the current raw odometry pose. */

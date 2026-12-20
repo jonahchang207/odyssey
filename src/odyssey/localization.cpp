@@ -434,7 +434,26 @@ bool startLocalization() {
     return true;
 }
 
-void stopLocalization() { running.store(false); }
+void stopLocalization() {
+    // serviceMutex waits out an update in progress and makes this a barrier:
+    // an update that was queued behind us sees running == false and returns
+    // without reading the sensors or publishing a status
+    serviceMutex.take(TIMEOUT_MAX);
+    running.store(false);
+    const Pose odometry = getOdometryState().pose;
+    statusMutex.take(TIMEOUT_MAX);
+    // report a stopped service, not the last live update
+    latestStatus = {};
+    latestStatus.mode = activeMode.load();
+    latestStatus.estimator = serviceConfig.estimator;
+    latestStatus.odometryPose = odometry;
+    latestStatus.localizedPose = odometry;
+    latestStatus.outputPose = odometry;
+    latestStatus.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
+    latestStatus.correctionRejection = CorrectionRejection::DISABLED;
+    statusMutex.give();
+    serviceMutex.give();
+}
 
 bool resetLocalization() {
     if (!configured.load())
