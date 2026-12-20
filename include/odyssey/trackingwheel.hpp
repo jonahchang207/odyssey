@@ -1,5 +1,8 @@
 #pragma once
 
+#include <vector>
+
+#include "odyssey/odommath.hpp"
 #include "pros/rotation.hpp"
 #include "pros/adi.hpp"
 #include "pros/motor_group.hpp"
@@ -81,9 +84,14 @@ class TrackingWheel {
          * @brief Total distance traveled by the wheel since the last reset,
          * in inches
          *
+         * For drive motors this averages each motor's change since the last
+         * call (see MotorTravel), so a motor that drops out or reconnects
+         * with a restarted encoder can't make the distance jump. Its encoder
+         * units are set again when it comes back, and it rejoins the average
+         * one call later.
+         *
          * @return NaN if the sensor can't be read (e.g. it is unplugged).
-         *         For drive motors, motors that can't be read are left out
-         *         of the average; NaN only if none can be read
+         *         For drive motors, NaN only if no motor can be read
          */
         float getDistanceTraveled();
 
@@ -104,6 +112,11 @@ class TrackingWheel {
         const float offset;
         const float gearRatio;
         const float rpm = 0;
+
+        // MOTOR type: accumulates per-motor changes, and which motors were
+        // readable on the last call
+        MotorTravel motorTravel;
+        std::vector<bool> motorReadable;
 };
 
 } // namespace odyssey

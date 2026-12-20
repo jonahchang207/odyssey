@@ -125,6 +125,13 @@ That's the whole algorithm — about 60 lines of real code.
   that can't be read (`PROS_ERR`) is left out of that tick, and its first
   good reading afterwards only sets a new baseline, because a sensor that
   loses power restarts its count from zero.
+- **Drive-motor wheels track each motor's change.** Averaging the motors'
+  absolute positions would jump whenever one drops out or comes back with its
+  encoder restarted: three motors at 200 in become two at 200 and one at 0,
+  and the average falls by 67 in while staying a perfectly finite number.
+  Instead each motor's change since the last tick is averaged, and a motor
+  that returns only sets a new baseline (after its encoder units are set
+  again), so it can't move the total.
 
 <div class="odyssey-next" markdown>
 

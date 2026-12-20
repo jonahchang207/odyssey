@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 
 #include "odyssey/odommath.hpp"
 
@@ -40,6 +41,36 @@ Pose integrateArc(Pose pose, float forwardArc, float rightwardArc, float deltaTh
     pose.y += localY * std::sin(avgTheta) - localX * std::cos(avgTheta);
     pose.theta += deltaTheta;
     return pose;
+}
+
+float MotorTravel::update(const std::vector<float>& distances) {
+    // a motor contributes only if it was readable last call and is now
+    float deltaSum = 0;
+    int deltaCount = 0;
+    bool anyReadable = false;
+    for (size_t i = 0; i < distances.size(); i++) {
+        if (!std::isfinite(distances[i])) continue;
+        anyReadable = true;
+        if (i < valid.size() && valid[i]) {
+            deltaSum += distances[i] - baselines[i];
+            deltaCount++;
+        }
+    }
+    if (deltaCount > 0) total += deltaSum / deltaCount;
+
+    // store the new baselines. Entries past the end are dropped, new ones
+    // start unreadable until they report
+    baselines.assign(distances.begin(), distances.end());
+    valid.assign(distances.size(), false);
+    for (size_t i = 0; i < distances.size(); i++) valid[i] = std::isfinite(distances[i]);
+
+    return anyReadable ? total : std::numeric_limits<float>::quiet_NaN();
+}
+
+void MotorTravel::reset() {
+    total = 0;
+    baselines.clear();
+    valid.clear();
 }
 
 } // namespace odyssey

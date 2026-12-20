@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -43,7 +42,10 @@ void TrackingWheel::reset() {
     switch (type) {
         case Type::ROTATION: rotation->reset_position(); break;
         case Type::ADI_ENCODER: adiEncoder->reset(); break;
-        case Type::MOTOR: motors->tare_position_all(); break;
+        case Type::MOTOR:
+            motors->tare_position_all();
+            motorTravel.reset();
+            break;
     }
 }
 
@@ -64,15 +66,31 @@ float TrackingWheel::getDistanceTraveled() {
             return (position / 360.0f) * gearRatio * circumference;
         }
         case Type::MOTOR: {
-            // average the motors in the group, accounting for each motor's
-            // cartridge so mixed cartridges still work. A motor that can't be
-            // read (PROS_ERR_F) is left out of the average
+            // convert each motor to wheel distance, accounting for each
+            // motor's cartridge so mixed cartridges still work. Averaging
+            // absolute positions jumps when a motor drops out or restarts, so
+            // MotorTravel averages each motor's change instead
             const std::vector<double> positions = motors->get_position_all();
             const std::vector<pros::v5::MotorGears> gearsets = motors->get_gearing_all();
-            float total = 0;
-            int count = 0;
-            for (size_t i = 0; i < std::min(positions.size(), gearsets.size()); i++) {
-                if (!std::isfinite(positions.at(i))) continue;
+            std::vector<float> distances(positions.size(), READ_FAILED);
+            motorReadable.resize(positions.size(), false);
+            for (size_t i = 0; i < positions.size(); i++) {
+                // a PROS_ERR_F position or an invalid gearset is a failed read
+                const bool readable = std::isfinite(positions.at(i)) && i < gearsets.size() &&
+                                      gearsets.at(i) != pros::v5::MotorGears::invalid;
+                if (!readable) {
+                    motorReadable.at(i) = false;
+                    continue;
+                }
+                if (!motorReadable.at(i)) {
+                    // a motor that lost power may have forgotten the units
+                    // set in the constructor. Fix them and skip this tick, so
+                    // its baseline is taken in the right units
+                    motors->set_encoder_units(pros::v5::MotorUnits::rotations,
+                                              static_cast<std::uint8_t>(i));
+                    motorReadable.at(i) = true;
+                    continue;
+                }
                 float cartridgeRpm;
                 switch (gearsets.at(i)) {
                     case pros::v5::MotorGears::red: cartridgeRpm = 100; break;
@@ -81,10 +99,10 @@ float TrackingWheel::getDistanceTraveled() {
                     default: cartridgeRpm = 200; break;
                 }
                 // wheel revolutions = motor revolutions * external ratio
-                total += positions.at(i) * (rpm / cartridgeRpm) * circumference;
-                count++;
+                distances.at(i) =
+                    static_cast<float>(positions.at(i)) * (rpm / cartridgeRpm) * circumference;
             }
-            return count > 0 ? total / count : READ_FAILED;
+            return motorTravel.update(distances);
         }
     }
     return READ_FAILED;

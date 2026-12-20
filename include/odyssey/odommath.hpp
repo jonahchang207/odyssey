@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "odyssey/pose.hpp"
 
 namespace odyssey {
@@ -70,5 +72,46 @@ float horizontalPairHeading(WheelDelta first, WheelDelta second);
  * @return the pose at the end of the tick
  */
 Pose integrateArc(Pose pose, float forwardArc, float rightwardArc, float deltaTheta);
+
+/**
+ * @brief Turns several motors' absolute wheel distances into one continuous
+ * distance
+ *
+ * Averaging absolute positions jumps whenever the set of readable motors
+ * changes: a motor that loses power and reconnects restarts its count, which
+ * drags the average backwards even though every reading is finite. This
+ * class averages each motor's change since the previous call instead, so a
+ * motor dropping out or returning can't move the total.
+ *
+ * Pure data with no hardware dependency, so it can be tested on a computer.
+ */
+class MotorTravel {
+    public:
+        /**
+         * @brief Add this tick's travel and return the running total
+         *
+         * Each motor that was readable on the previous call and is readable
+         * now contributes its change in distance; the mean of those changes is
+         * added to the total. A motor that comes back after being unreadable
+         * only sets a new baseline, and contributes from its next call.
+         *
+         * @param distances each motor's absolute wheel distance, inches. NaN
+         *        marks a motor that can't be read. The size may change
+         *        between calls; new entries start unreadable
+         * @return the accumulated distance, inches, or NaN if no motor was
+         *         readable this call
+         */
+        float update(const std::vector<float>& distances);
+
+        /**
+         * @brief Set the total to 0 and forget every baseline
+         */
+        void reset();
+
+    private:
+        std::vector<float> baselines;
+        std::vector<bool> valid;
+        float total = 0;
+};
 
 } // namespace odyssey

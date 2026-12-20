@@ -2,7 +2,9 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <string>
+#include <vector>
 
 #include "odyssey/odommath.hpp"
 
@@ -247,6 +249,78 @@ void testHalfTurnCalibration() {
     }
 }
 
+const float kNaNf = std::numeric_limits<float>::quiet_NaN();
+
+void testMotorTravelDropout() {
+    // three motors moving equally; one goes unreadable for 2 calls and comes
+    // back with its encoder reset to 0. The total must equal the true travel
+    odyssey::MotorTravel travel;
+    double truth = 0;
+    for (int tick = 0; tick < 12; tick++) {
+        truth += 1.5;
+        const float good = static_cast<float>(truth);
+        std::vector<float> readings = {good, good, good};
+        if (tick >= 4 && tick < 6) readings[1] = kNaNf;
+        if (tick >= 6) readings[1] = static_cast<float>(truth - 6 * 1.5); // restarted at tick 6
+        const float result = travel.update(readings);
+        if (tick == 0) {
+            near(result, 0, 1e-6, "first call baselines at zero");
+            continue;
+        }
+        near(result, truth - 1.5, 1e-4, "motor dropout does not move the total");
+    }
+
+    // the old behavior averaged absolute positions: losing one of three
+    // motors at 18 in drops the average by a third of it
+    const float oldBefore = (18.0f + 18.0f + 18.0f) / 3;
+    const float oldAfter = (18.0f + 18.0f + 0.0f) / 3;
+    near(oldAfter - oldBefore, -6, 1e-6, "(old behavior) the average of absolute positions jumps");
+}
+
+void testMotorTravelFullOutage() {
+    odyssey::MotorTravel travel;
+    travel.update({0, 0});
+    near(travel.update({10, 10}), 10, 1e-6, "travel before the outage");
+    for (int i = 0; i < 3; i++)
+        check(std::isnan(travel.update({kNaNf, kNaNf})), "all motors unreadable returns NaN");
+    // motors return with their counts restarted: the first call re-baselines
+    near(travel.update({0, 0}), 10, 1e-6, "first call after the outage re-baselines");
+    near(travel.update({4, 6}), 15, 1e-6, "continues from the last total after recovery");
+}
+
+void testMotorTravelUnitReversion() {
+    // a motor that returns reporting 360x too large (default degree units)
+    // is harmless while it only re-baselines, but if the scale changes
+    // between its first and second good read the error leaks into the
+    // average. This is why TrackingWheel discards a returning motor's first
+    // tick and fixes its units before the baseline is taken
+    odyssey::MotorTravel travel;
+    travel.update({0, 0});
+    near(travel.update({1, 1}), 1, 1e-6, "baseline travel");
+    travel.update({1, kNaNf});
+    near(travel.update({2, 360}), 2, 1e-6, "re-baselining ignores the wrong scale");
+    near(travel.update({3, 361}), 3, 1e-6, "same-scale deltas average normally");
+    near(travel.update({4, 2}), 3 + (1 + (2 - 361)) / 2.0, 1e-3,
+         "a scale change after re-baseline does leak through");
+}
+
+void testMotorTravelResizeAndReset() {
+    odyssey::MotorTravel travel;
+    travel.update({0, 0});
+    near(travel.update({2, 2}), 2, 1e-6, "two motors");
+    // a third motor appears: it starts invalid, so it can't add a jump
+    near(travel.update({3, 3, 500}), 3, 1e-6, "new motor re-baselines");
+    near(travel.update({4, 4, 501}), 4, 1e-6, "new motor contributes afterwards");
+    near(travel.update({5, 5}), 5, 1e-6, "vector shrinks");
+    // growing again: the entry that was dropped starts invalid
+    near(travel.update({6, 6, 9}), 6, 1e-6, "vector grows again");
+    check(std::isnan(travel.update({})), "empty vector returns NaN");
+
+    travel.reset();
+    near(travel.update({100, 100}), 0, 1e-6, "reset clears the total and baselines");
+    near(travel.update({101, 101}), 1, 1e-6, "travel counts from the reset");
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +329,10 @@ int main() {
     testWheelHeading();
     testIntegrateArcClosedForm();
     testHalfTurnCalibration();
+    testMotorTravelDropout();
+    testMotorTravelFullOutage();
+    testMotorTravelUnitReversion();
+    testMotorTravelResizeAndReset();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";
