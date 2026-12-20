@@ -35,7 +35,8 @@ generation also protects direct free-function resets.
 
 `getOdometryPose` is always raw. `getLocalizedPose` is the particle estimate.
 `getLocalizationOutputPose` is what `Chassis::getPose` uses: raw in disabled and
-shadow modes, or the fresh gated field-to-odometry transform in correction mode.
+shadow modes, or raw odometry composed with the latest accepted field-to-odometry
+correction in correction mode.
 
 ## Configuration types
 

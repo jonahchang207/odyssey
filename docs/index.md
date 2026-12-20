@@ -138,7 +138,7 @@ void autonomous() {
 - **Optional MCL safety layer**
 
     Run distance-sensor localization without affecting motion, then enable
-    correction only after freshness and confidence gates pass.
+    correction only after confidence gates pass.
 
 - **Inspectable by design**
 

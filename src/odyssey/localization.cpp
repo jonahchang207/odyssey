@@ -71,6 +71,13 @@ RigidCorrection correctionFor(const Pose &odometryPose, const Pose &fieldPose) {
     return result;
 }
 
+/** Whether an accepted correction is still in force at nowMs. */
+bool correctionInForce(const RigidCorrection &transform, std::uint32_t timestampMs,
+                       std::uint32_t nowMs) {
+    const std::uint32_t maximumAge = serviceConfig.correction.maximumPoseAgeMs;
+    return transform.valid && (maximumAge == 0 || nowMs - timestampMs <= maximumAge);
+}
+
 Pose rawOutputPose(const Pose &rawPose) {
     if (!running.load() || activeMode.load() != LocalizationMode::CORRECTION)
         return rawPose;
@@ -79,8 +86,7 @@ Pose rawOutputPose(const Pose &rawPose) {
     const RigidCorrection snapshot = correction;
     const std::uint32_t timestampMs = correctionTimestampMs;
     statusMutex.give();
-    const std::uint32_t age = pros::millis() - timestampMs;
-    if (!snapshot.valid || age > serviceConfig.correction.maximumPoseAgeMs)
+    if (!correctionInForce(snapshot, timestampMs, pros::millis()))
         return rawPose;
     return applyCorrection(rawPose, snapshot);
 }
@@ -216,9 +222,8 @@ void localizationUpdate() {
     }
 
     const std::uint32_t finishedMs = pros::millis();
-    const bool correctionFresh = correction.valid && finishedMs - correctionTimestampMs <=
-                                                         serviceConfig.correction.maximumPoseAgeMs;
-    const Pose outputPose = activeMode.load() == LocalizationMode::CORRECTION && correctionFresh
+    const Pose outputPose = activeMode.load() == LocalizationMode::CORRECTION &&
+                                    correctionInForce(correction, correctionTimestampMs, finishedMs)
                                 ? applyCorrection(odometry.pose, correction)
                                 : odometry.pose;
     const std::uint32_t executionUs = static_cast<std::uint32_t>(pros::micros() - startedUs);

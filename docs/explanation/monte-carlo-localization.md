@@ -166,7 +166,7 @@ Important conservative defaults:
 | maximum correction | 8 / 0.175 | inches / radians (about 10°) |
 | stable updates | 3 | consecutive gated estimates |
 | correction step | 0.5 / 0.0175 | inches / radians per update |
-| correction freshness | 200 | milliseconds since last accepted correction |
+| correction hold | 0 | ms before an unrefreshed correction expires; 0 holds it until a pose reset |
 
 These are safe starting points, not final robot tuning. In particular, measure
 mounting offsets, inside-wall coordinates, sensor confidence by distance and
@@ -182,9 +182,11 @@ limits, and execution time on the actual V5 Brain.
   raw odometry while `getLocalizedPose()` and `getLocalizationStatus()` expose
   MCL for comparison.
 - `CORRECTION` changes the chassis output only after sensor count, finite
-  weights, ESS, spread, correction magnitude, stability, stationary, and
-  freshness gates pass. It does not reset encoders or the IMU and never changes
-  motor commands.
+  weights, ESS, spread, correction magnitude, stability, and stationary gates
+  pass. An accepted correction then stays in force while the robot drives,
+  until the next accepted update or a pose reset, so the driving pose never
+  snaps back to raw odometry mid-motion. It does not reset encoders or the IMU
+  and never changes motor commands.
 
 `LocalizationStatus` is a latest-value buffer; polling it does not print or
 block the localization task. Enable `telemetryEnabled` to retain raw range,

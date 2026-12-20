@@ -88,7 +88,7 @@ focused on navigation, robotics, coordinates, and movement.
 - Pure pursuit accepts `std::vector<Waypoint>` or a micro-SD file in
   path.jerryio format: `x, y, speed` per line, ending with `endData`.
 - MCL is optional. `getOdometryPose()` is always raw; the selected chassis
-  pose is corrected only in correction mode after freshness/confidence gates.
+  pose is corrected only in correction mode after confidence gates.
   The full behavior is in `docs/explanation/monte-carlo-localization.md` and
   `docs/api/localization.md`.
 - Configuration examples and API signatures should be checked against

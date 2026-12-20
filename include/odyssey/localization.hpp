@@ -57,7 +57,14 @@ struct CorrectionConfig {
     float stationaryRotationThreshold = 0.035f;
     float maximumTranslationStep = 0.5f;
     float maximumHeadingStep = 0.0175f;
-    std::uint32_t maximumPoseAgeMs = 200;
+    /**
+     * Drop a correction this long (ms) after the last accepted update and
+     * return to raw odometry. 0 (default) holds the last accepted correction
+     * until the pose is reset. Corrections are usually accepted only while
+     * stopped, so any expiry makes the driving pose jump back to raw
+     * odometry partway through the next motion
+     */
+    std::uint32_t maximumPoseAgeMs = 0;
 };
 
 /** Centralized configuration for the independent localization service. */
