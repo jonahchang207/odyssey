@@ -1,0 +1,148 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <vector>
+
+#include "odyssey/mcl.hpp"
+#include "odyssey/pose.hpp"
+
+namespace odyssey::ekf {
+
+/** Covariance of the (x, y, theta) state, in inches and radians. */
+using Covariance = std::array<std::array<double, 3>, 3>;
+
+/**
+ * Extended Kalman filter parameters. Distances are inches, angles radians,
+ * and every sigma is one standard deviation.
+ */
+struct Config {
+    float initialSigmaX = 1.0f;
+    float initialSigmaY = 1.0f;
+    float initialSigmaTheta = 0.035f;
+    /**
+     * Odometry error per update, scaled by how far the robot moved. Tighter
+     * than the particle filter's defaults, which are widened to keep
+     * particles diverse
+     */
+    mcl::MotionNoise motionNoise{0.02f, 0.05f, 0.01f, 0.0005f};
+    /** position uncertainty added per sqrt(second), even when stopped (bumps) */
+    float positionRandomWalk = 0.2f;
+    /** heading uncertainty added per sqrt(second) (IMU drift) */
+    float headingRandomWalk = 0.002f;
+    /** range noise floor. V5 Distance Sensor: about +/-15 mm below 200 mm */
+    float rangeSigmaMinimum = 0.6f;
+    /** range noise as a fraction of the range. V5: about 5% above 200 mm */
+    float rangeSigmaFraction = 0.05f;
+    /**
+     * Sensor latency, seconds. While the range is changing, a reading
+     * describes where the wall was this long ago, so its noise grows by
+     * (range rate * rangeLatency)
+     */
+    float rangeLatency = 0.05f;
+    /**
+     * Reject a reading whose normalized innovation squared, residual^2 / S,
+     * exceeds this. 6.63 is the 99% chi-square bound for one degree of freedom
+     */
+    float innovationGate = 6.63f;
+    /** reject a reading this far from the expected range, whatever the uncertainty */
+    float maximumResidual = 12.0f;
+    /** reject rays that meet the wall more than this far from perpendicular */
+    float maximumIncidenceAngle = 0.785f;
+    /**
+     * reject rays landing within this distance of the end of a wall segment,
+     * where a small pose error changes which wall the ray hits
+     */
+    float cornerMargin = 3.0f;
+    /**
+     * Updates in a row with a reading gated for being LONGER than expected
+     * before the filter widens its uncertainty by the initial sigmas to
+     * re-acquire. Obstacles only ever shorten readings, so persistent long
+     * readings mean the estimate itself is off, e.g. after a collision moved
+     * the robot further than the gate allows. 0 disables recovery
+     */
+    std::size_t recoverySteps = 5;
+    /**
+     * Let distance sensors correct heading. Off by default: the IMU heading is
+     * usually better than walls can resolve, and a sensor mounted a degree
+     * off would otherwise bias it
+     */
+    bool correctHeading = false;
+};
+
+/** A distance sensor's expected range, linearized at a pose. */
+struct RangeModel {
+    /** the wall the ray hits; range is infinity on a miss */
+    mcl::RayHit hit;
+    /** d(range) / d(x, y, theta) */
+    std::array<double, 3> jacobian{};
+    /** cosine of the angle between the ray and the wall's normal, 0 to 1 */
+    float cosIncidence = 0;
+    /** distance from the hit point to the nearer end of the wall, inches */
+    float distanceToSegmentEnd = 0;
+};
+
+/** Linearize one sensor's expected range against the map at a pose. */
+RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
+                          const mcl::FieldModel &field);
+
+struct StepStatus {
+    mcl::Estimate estimate;
+    /** readings fused into the estimate this step */
+    std::size_t fusedCount = 0;
+    std::size_t raycastCount = 0;
+    /** mean of 1 - |residual| / maximumResidual over fused readings, 0 to 1 */
+    float measurementQuality = 0;
+    /** uncertainty was widened this step to re-acquire (see recoverySteps) */
+    bool reacquiring = false;
+    /** false if the state went non-finite and the filter recovered */
+    bool finite = true;
+};
+
+/**
+ * Production extended Kalman filter core with no dependency on PROS or
+ * hardware. The state is the field pose (x, y, theta) in inches and
+ * math-frame radians. Odometry deltas drive the prediction; each distance
+ * reading is a scalar measurement of the range to the nearest wall.
+ */
+class Filter {
+    public:
+    Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorModel> sensors);
+
+    /** Reset to a known pose with the configured initial uncertainty. */
+    void initialize(const Pose &mean);
+
+    /**
+     * Predict with an odometry delta, then fuse each reading in turn.
+     *
+     * @param dtSeconds time since the previous step, for random-walk noise
+     *        and range-rate (latency) noise
+     */
+    StepStatus step(const mcl::OdometryDelta &delta, const std::vector<mcl::Observation> &observations,
+                    float dtSeconds);
+
+    const Pose &pose() const;
+    const Covariance &covariance() const;
+    mcl::Estimate estimate() const;
+    const std::vector<mcl::ObservationResult> &observationResults() const;
+    const Config &config() const;
+
+    private:
+    Config config_;
+    mcl::FieldModel field_;
+    std::vector<mcl::SensorModel> sensors_;
+    Pose state_;
+    Covariance covariance_{};
+    /** field-frame velocity over the last prediction: in/s, in/s, rad/s */
+    std::array<double, 3> velocity_{};
+    std::vector<mcl::ObservationResult> results_;
+    /** consecutive steps with a reading gated for reading long */
+    std::size_t longGatedSteps_ = 0;
+
+    void resetCovariance();
+    void predict(const mcl::OdometryDelta &delta, float dtSeconds);
+    bool fuse(const mcl::Observation &observation, mcl::ObservationResult &result,
+              StepStatus &status);
+};
+
+} // namespace odyssey::ekf

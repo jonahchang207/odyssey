@@ -72,6 +72,34 @@ void testGeometry() {
          "rightward mounting offset and yaw transform");
     near(expectedRange(Pose(0, 0, kPi / 2), sensor, field), 12, 1.0e-4f,
          "robot heading transforms sensor mount");
+
+    // rectangle segments: 0 bottom, 1 right (x = 10, y from -10 up), 2 top, 3 left
+    SensorModel plain;
+    const RayHit right = castRay(Pose(0, 5, 0), plain, field);
+    near(right.range, 10, 1.0e-4f, "hit range");
+    check(right.segment == 1, "hit reports the segment it struck");
+    near(right.fraction, 0.75f, 1.0e-4f, "hit reports position along the segment");
+    const RayHit top = castRay(Pose(-6, 0, kPi / 2), plain, field);
+    check(top.segment == 2, "upward ray strikes the top segment");
+    near(top.fraction, 0.8f, 1.0e-4f, "top segment runs from +x to -x");
+    check(!std::isfinite(castRay(Pose(0, 0, 0), plain, parallel).range), "miss has no range");
+
+    std::vector<SensorModel> sensors(2);
+    sensors[1].enabled = false;
+    check(checkReading({0, 10, 63}, sensors) == ObservationRejection::NONE, "good reading");
+    check(checkReading({5, 10, 63}, sensors) == ObservationRejection::INVALID_INDEX,
+          "unknown sensor index");
+    check(checkReading({1, 10, 63}, sensors) == ObservationRejection::DISABLED,
+          "disabled sensor");
+    check(checkReading({0, std::numeric_limits<float>::quiet_NaN(), 63}, sensors) ==
+              ObservationRejection::NONFINITE,
+          "no-object reading");
+    check(checkReading({0, 0.2f, 63}, sensors) == ObservationRejection::OUT_OF_RANGE,
+          "reading inside the minimum range");
+    check(checkReading({0, 10, 5}, sensors) == ObservationRejection::LOW_CONFIDENCE,
+          "low confidence beyond 200 mm");
+    check(checkReading({0, 5, 5}, sensors) == ObservationRejection::NONE,
+          "confidence ignored below 200 mm");
 }
 
 void testAnglesAndEstimate() {
@@ -122,10 +150,24 @@ void testPredictionAndInitialization() {
     Config config = deterministicConfig(50);
     Filter filter(config, field, {});
     filter.initialize(Pose(1, 2, kPi / 2));
+    // facing +y: 4 forward is +y, 2 rightward is +x, applied at the start heading
     StepStatus status = filter.step({4, 2, kPi / 2}, {});
-    near(status.estimate.pose.x, -0.4142135f, 1.0e-4f, "particle motion x");
-    near(status.estimate.pose.y, 6.2426405f, 1.0e-4f, "particle motion y");
+    near(status.estimate.pose.x, 3, 1.0e-4f, "particle motion x");
+    near(status.estimate.pose.y, 6, 1.0e-4f, "particle motion y");
     near(std::fabs(status.estimate.pose.theta), kPi, 1.0e-4f, "particle motion heading wraps");
+
+    // driving and turning in one step: particles must land exactly on the
+    // next odometry pose, not be rotated by an extra half turn angle
+    const Pose before(-3, 5, 0.3f);
+    const Pose after(4.5f, 9.25f, 1.45f);
+    Filter arcFilter(config, field, {});
+    arcFilter.initialize(before);
+    status = arcFilter.step(deltaBetween(before, after), {});
+    near(status.estimate.pose.x, after.x, 1.0e-4f, "combined turn and drive x");
+    near(status.estimate.pose.y, after.y, 1.0e-4f, "combined turn and drive y");
+    near(status.estimate.pose.theta, after.theta, 1.0e-5f, "combined turn and drive heading");
+    const OdometryDelta wrapped = deltaBetween(Pose(0, 0, 3.0f), Pose(0, 0, -3.0f));
+    near(wrapped.theta, 2 * kPi - 6.0f, 1.0e-5f, "delta heading takes the short way");
 
     config.initialSigmaX = 2;
     config.initialSigmaY = 3;

@@ -1,8 +1,15 @@
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "odyssey/trackingwheel.hpp"
+#include "pros/error.h"
 
 namespace odyssey {
+
+// returned when a sensor can't be read, so an unplugged sensor's PROS_ERR
+// (INT32_MAX) is never mistaken for ~400,000 inches of travel
+static constexpr float READ_FAILED = std::numeric_limits<float>::quiet_NaN();
 
 TrackingWheel::TrackingWheel(pros::Rotation* encoder, float wheelDiameter, float offset,
                              float gearRatio)
@@ -43,20 +50,29 @@ void TrackingWheel::reset() {
 float TrackingWheel::getDistanceTraveled() {
     const float circumference = diameter * static_cast<float>(M_PI);
     switch (type) {
-        case Type::ROTATION:
-            // get_position returns centidegrees
-            return (rotation->get_position() / 36000.0f) * gearRatio * circumference;
-        case Type::ADI_ENCODER:
-            // get_value returns degrees
-            return (adiEncoder->get_value() / 360.0f) * gearRatio * circumference;
+        case Type::ROTATION: {
+            // get_position returns centidegrees, or PROS_ERR if the sensor
+            // can't be read (e.g. a loose cable)
+            const std::int32_t position = rotation->get_position();
+            if (position == PROS_ERR) return READ_FAILED;
+            return (position / 36000.0f) * gearRatio * circumference;
+        }
+        case Type::ADI_ENCODER: {
+            // get_value returns degrees, or PROS_ERR on failure
+            const std::int32_t position = adiEncoder->get_value();
+            if (position == PROS_ERR) return READ_FAILED;
+            return (position / 360.0f) * gearRatio * circumference;
+        }
         case Type::MOTOR: {
-            // average all motors in the group, accounting for each motor's
-            // cartridge so mixed cartridges still work
+            // average the motors in the group, accounting for each motor's
+            // cartridge so mixed cartridges still work. A motor that can't be
+            // read (PROS_ERR_F) is left out of the average
             const std::vector<double> positions = motors->get_position_all();
             const std::vector<pros::v5::MotorGears> gearsets = motors->get_gearing_all();
             float total = 0;
             int count = 0;
-            for (size_t i = 0; i < positions.size(); i++) {
+            for (size_t i = 0; i < std::min(positions.size(), gearsets.size()); i++) {
+                if (!std::isfinite(positions.at(i))) continue;
                 float cartridgeRpm;
                 switch (gearsets.at(i)) {
                     case pros::v5::MotorGears::red: cartridgeRpm = 100; break;
@@ -68,10 +84,10 @@ float TrackingWheel::getDistanceTraveled() {
                 total += positions.at(i) * (rpm / cartridgeRpm) * circumference;
                 count++;
             }
-            return count > 0 ? total / count : 0;
+            return count > 0 ? total / count : READ_FAILED;
         }
     }
-    return 0;
+    return READ_FAILED;
 }
 
 float TrackingWheel::getOffset() const { return offset; }

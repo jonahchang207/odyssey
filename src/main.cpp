@@ -24,6 +24,13 @@ pros::Imu imu(10);
 pros::Rotation verticalEncoder(11);    // vertical wheel, left of center
 pros::Rotation horizontalEncoder(12);  // horizontal wheel, behind center
 
+// optional: V5 Distance Sensors facing the four field walls, for Kalman
+// filter localization (configured in initialize)
+pros::Distance frontDistance(13);
+pros::Distance rightDistance(14);
+pros::Distance backDistance(15);
+pros::Distance leftDistance(16);
+
 // tracking wheels: 2" wheels, vertical 1.25" left of center, horizontal
 // 2.5" behind center
 odyssey::TrackingWheel verticalWheel(&verticalEncoder, odyssey::Omniwheel::NEW_2, -1.25);
@@ -83,30 +90,12 @@ odyssey::Chassis chassis(drivetrain, lateralSettings, angularSettings, sensors,
                          &throttleCurve, &steerCurve);
 
 // ---------------------------------------------------------------------------
-// competition functions
+// autons: pick one by tapping the arrows on the brain screen, or with the
+// controller's left/right arrows while connected to a field and disabled
 // ---------------------------------------------------------------------------
 
-void initialize() {
-    pros::lcd::initialize();
-    chassis.calibrate(); // calibrate the IMU and start odometry
-
-    // print the pose to the brain screen for debugging
-    pros::Task screenTask([&]() {
-        while (true) {
-            odyssey::Pose pose = chassis.getPose();
-            pros::lcd::print(0, "X: %.2f in", pose.x);
-            pros::lcd::print(1, "Y: %.2f in", pose.y);
-            pros::lcd::print(2, "Heading: %.2f deg", pose.theta);
-            pros::delay(50);
-        }
-    });
-}
-
-void disabled() {}
-
-void competition_initialize() {}
-
-void autonomous() {
+// a short route that shows off each motion type
+void exampleRoute() {
     // tell the robot where it starts on the field
     chassis.setPose(0, 0, 0);
 
@@ -125,7 +114,64 @@ void autonomous() {
 
     // drive backwards to the start
     chassis.moveToPoint(0, 0, 4000, {.forwards = false});
+    chassis.waitUntilDone();
 }
+
+// two tiles out and back: a quick check of odometry and the lateral PID
+void driveTest() {
+    chassis.setPose(0, 0, 0);
+    chassis.moveToPoint(0, 48, 3000);
+    chassis.moveToPoint(0, 0, 3000, {.forwards = false});
+    chassis.waitUntilDone();
+}
+
+// turn to a few headings in place: a quick check of the angular PID
+void turnTest() {
+    chassis.setPose(0, 0, 0);
+    chassis.turnToHeading(90, 1500);
+    chassis.turnToHeading(180, 1500);
+    chassis.turnToHeading(0, 1500);
+    chassis.waitUntilDone();
+}
+
+// ---------------------------------------------------------------------------
+// competition functions
+// ---------------------------------------------------------------------------
+
+void initialize() {
+    // the brain screen: field map, pose, distance sensors, and the auton
+    // selector. Start it first so the screen is up while the IMU calibrates
+    odyssey::startDashboard({
+        {"Example Route", exampleRoute, "every motion type"},
+        {"Drive Test", driveTest, "2 tiles out and back"},
+        {"Turn Test", turnTest, "90, 180, then 0"},
+    });
+
+    chassis.calibrate(); // calibrate the IMU and start odometry
+
+    // optional: the Kalman filter pulls odometry drift back toward the field
+    // walls. Measure each sensor's mount from the tracking center: offsetX
+    // right, offsetY forward, yaw counterclockwise from forward (radians).
+    // The default map is the inside walls with (0, 0) at the field center, so
+    // setPose must use those field coordinates once localization corrects.
+    odyssey::LocalizationConfig localization;
+    localization.estimator = odyssey::LocalizationEstimator::KALMAN;
+    localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
+    localization.distanceSensors = {
+        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = -M_PI_2}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = M_PI}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = M_PI_2}},
+    };
+    localization.telemetryEnabled = true; // lets the dashboard show each reading's verdict
+    if (odyssey::configureLocalization(localization)) odyssey::startLocalization();
+}
+
+void disabled() {}
+
+void competition_initialize() {}
+
+void autonomous() { odyssey::runSelectedAuton(); }
 
 void opcontrol() {
     while (true) {

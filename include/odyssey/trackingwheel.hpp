@@ -80,6 +80,10 @@ class TrackingWheel {
         /**
          * @brief Total distance traveled by the wheel since the last reset,
          * in inches
+         *
+         * @return NaN if the sensor can't be read (e.g. it is unplugged).
+         *         For drive motors, motors that can't be read are left out
+         *         of the average; NaN only if none can be read
          */
         float getDistanceTraveled();
 

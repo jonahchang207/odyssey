@@ -1,0 +1,289 @@
+# Kalman filter localization
+
+Odyssey's extended Kalman filter (EKF) fuses odometry with V5 Distance
+Sensors aimed at the field walls. Odometry is smooth and responsive but
+drifts: wheel slip, a few percent of scale error, and every shove from
+another robot accumulate forever. A distance sensor never drifts, but it is
+noisy, slow, and easily blocked. The filter keeps odometry's smoothness while
+the walls continuously pull its error back toward zero.
+
+Like [Monte Carlo localization](monte-carlo-localization.md), it is an
+optional layer: the 10 ms odometry loop is unchanged, raw odometry stays
+available through `getOdometryPose()`, and nothing reaches the driving pose
+unless you select correction mode.
+
+## Why a Kalman filter
+
+| | Kalman filter | Monte Carlo localization |
+| --- | --- | --- |
+| Work per update (4 sensors) | 4 raycasts and some 3×3 math | ~2000 raycasts (500 particles) |
+| Output | deterministic, smooth | particle mean, jitters slightly |
+| Uncertainty | explicit covariance | particle spread |
+| Starting pose | must be known (`setPose`) | must be known (`setPose`) |
+| Ambiguous poses | one hypothesis only | can hold several |
+
+Both start from a known pose in Odyssey, so the particle filter's ability to
+hold several hypotheses rarely matters. The EKF is the better choice for
+most robots; MCL remains available for comparison and experiments.
+
+## Configuration
+
+Mount four V5 Distance Sensors facing the four walls, as far apart as your
+build allows, with nothing of the robot in front of their windows. Then
+configure localization after the chassis has calibrated:
+
+```cpp
+pros::Distance frontDistance(13);
+pros::Distance rightDistance(14);
+pros::Distance backDistance(15);
+pros::Distance leftDistance(16);
+
+void initialize() {
+    chassis.calibrate();
+
+    odyssey::LocalizationConfig localization;
+    localization.estimator = odyssey::LocalizationEstimator::KALMAN;
+    localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
+    localization.distanceSensors = {
+        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = -M_PI_2}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = M_PI}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = M_PI_2}},
+    };
+    if (odyssey::configureLocalization(localization))
+        odyssey::startLocalization();
+}
+```
+
+Each mount is measured from the tracking center: `offsetX` to the right,
+`offsetY` forward (inches), and `yaw` counterclockwise from straight ahead
+(radians). Measure them carefully; a mount that is off by half an inch puts
+the same error into every correction from that sensor.
+
+!!! warning "Use field coordinates"
+    The default map, `mcl::FieldModel::rectangle(-70.2, 70.2, -70.2, 70.2)`,
+    is the field's inside walls with `(0, 0)` at the center and `+y` away
+    from your driver station. `chassis.setPose` must place the robot in that
+    same frame, e.g. `chassis.setPose(-36, -62, 0)`, not `(0, 0, 0)` at your
+    starting tile. Otherwise every reading disagrees with the map and is
+    rejected. If your paths use another origin, shift the rectangle to match.
+
+### From shadow to correction
+
+1. **`SHADOW`** (the example's default): motions drive on raw odometry while
+   `getLocalizedPose()` and `getLocalizationStatus()` show what the filter
+   thinks. Park the robot at measured spots and compare. Drive routes and
+   watch the filter hold position while odometry drifts.
+2. **`CORRECTION`**: the driving pose follows the filter through the gates in
+   `localization.correction`. By default (`requireStationary = true`)
+   corrections are applied while the robot is stopped, at most 0.5" per
+   update, and then held while it drives, so a correction never lands in the
+   middle of a PID motion. The filter itself keeps tracking while moving, so
+   the moment the robot stops, the pose snaps toward an estimate that is
+   already current. Set `requireStationary = false` for continuous
+   correction once you trust it, and consider a smaller
+   `maximumTranslationStep` so corrections stay gentle mid-motion.
+
+`updatePeriodMs` (50 ms by default) should not be faster than the sensors
+refresh, or the filter re-fuses the same reading as if it were new. Turn on
+`telemetryEnabled` to see each sensor's range, predicted range, residual,
+and rejection reason (`OBLIQUE_INCIDENCE`, `NEAR_CORNER`, `RESIDUAL_GATE`,
+and the hardware checks).
+
+## Research conclusions
+
+1. The [VEX V5 Distance Sensor guide](https://kb.vex.com/hc/en-us/articles/360050696511-Using-the-Distance-Sensor-with-VEX-V5)
+   gives a 20–2000 mm range with approximately ±15 mm accuracy below 200 mm
+   and approximately 5% above. The default measurement noise is exactly that:
+   $\sigma = \max(0.6'',\ 0.05\,r)$.
+2. The [PROS 4 Distance API](https://pros.cs.purdue.edu/v5/pros-4/classpros_1_1v5_1_1Distance.html)
+   reports confidence (0–63) only beyond 200 mm, `9999` for no object, and
+   `PROS_ERR` on failure. Readings are validated exactly as for MCL.
+3. Thrun, Burgard, and Fox's [*Probabilistic Robotics*](http://www.probabilistic-robotics.org/)
+   (EKF localization, chapter 7) gives the structure used here: an odometry
+   motion model linearized about the current estimate, and a range
+   measurement model linearized about the predicted pose.
+4. Independent scalar measurements can be fused one at a time, relinearizing
+   after each. This avoids inverting a matrix and lets every reading be gated
+   on its own.
+5. The covariance update uses the
+   [Joseph form](https://en.wikipedia.org/wiki/Kalman_filter), which stays
+   symmetric positive definite under rounding and stays correct when the
+   gain is deliberately modified, as it is for heading below.
+6. The public [NlGanma/vex-v5-localization](https://github.com/NlGanma/vex-v5-localization)
+   project (LemLib odometry + MCL + EKF with four distance sensors) was
+   reviewed for field lessons; no code was copied. Its conclusions shaped the
+   defaults: keep heading on the IMU rather than the walls, commit
+   corrections while stopped, and gate aggressively. Its EKF fuses the
+   particle filter's pose instead of the ranges, so the per-ray model below
+   is Odyssey's own.
+
+## The filter
+
+All filter math uses inches and standard math radians.
+
+### State
+
+$$\mathbf{x} = (x,\ y,\ \theta), \qquad P = \operatorname{cov}(\mathbf{x})\ (3\times3)$$
+
+`resetLocalization()` (called by `Chassis::setPose`) sets $\mathbf{x}$ to
+the odometry pose and $P$ to the configured initial sigmas.
+
+### Prediction
+
+Each update takes the odometry motion since the previous one as a relative
+pose $(f, r, \Delta\theta)$: the displacement along the robot's forward and
+rightward axes *at the start of the step*, and the heading change
+(`mcl::deltaBetween`). Composing it at the starting heading is exact, however
+much the robot turned during the step:
+
+$$x' = x + f\cos\theta + r\sin\theta, \qquad
+y' = y + f\sin\theta - r\cos\theta, \qquad
+\theta' = \theta + \Delta\theta$$
+
+A heading error swings the whole displacement, which is what the Jacobian
+captures:
+
+$$F = \begin{pmatrix} 1 & 0 & -\Delta y \\ 0 & 1 & \Delta x \\ 0 & 0 & 1 \end{pmatrix},
+\qquad P' = F P F^\top + Q$$
+
+$Q$ grows with motion (the same four-term model as MCL, with tighter
+defaults) plus a random walk proportional to elapsed time, so a parked
+robot's uncertainty never collapses to zero and a bump can still be
+accepted.
+
+### Measurement model
+
+A sensor at robot-frame offset $(o_x, o_y)$ (right, forward) with yaw $\psi$
+has its ray origin $\mathbf{o}$ and unit direction $\mathbf{d}$:
+
+$$\mathbf{o} = \begin{pmatrix} x + o_y\cos\theta + o_x\sin\theta \\ y + o_y\sin\theta - o_x\cos\theta \end{pmatrix},
+\qquad \mathbf{d} = \begin{pmatrix}\cos(\theta+\psi) \\ \sin(\theta+\psi)\end{pmatrix}$$
+
+The raycast finds the nearest wall. With that wall written as
+$\mathbf{n}\cdot\mathbf{q} = c$, the expected range is
+
+$$h(\mathbf{x}) = \frac{c - \mathbf{n}\cdot\mathbf{o}}{\mathbf{n}\cdot\mathbf{d}}$$
+
+and differentiating gives the Jacobian exactly, with no numerical
+differencing:
+
+$$\frac{\partial h}{\partial x} = -\frac{n_x}{\mathbf{n}\cdot\mathbf{d}}, \qquad
+\frac{\partial h}{\partial y} = -\frac{n_y}{\mathbf{n}\cdot\mathbf{d}}, \qquad
+\frac{\partial h}{\partial \theta} = -\frac{\mathbf{n}\cdot\partial_\theta\mathbf{o} + h\,\mathbf{n}\cdot\partial_\theta\mathbf{d}}{\mathbf{n}\cdot\mathbf{d}}$$
+
+`tests/ekf_tests.cpp` checks these against finite differences of the raycast.
+
+### Measurement noise
+
+$$R = \max(\sigma_{min},\ k\,h)^2 + (\dot h\,\tau)^2$$
+
+The first term is the sensor's accuracy. The second accounts for latency:
+while the range is changing at $\dot h$ (from the odometry velocity
+projected through the Jacobian), a reading describes where the wall was
+$\tau$ seconds ago. Driving straight at a wall makes that reading count far
+less; sliding along the wall does not.
+
+### Gating
+
+A reading is used only if every check passes, in this order:
+
+1. **Hardware checks** shared with MCL: valid sensor, finite range inside
+   its limits, enough confidence beyond 200 mm.
+2. **The ray hits a wall within the sensor's range.**
+3. **Incidence:** the ray meets the wall within `maximumIncidenceAngle`
+   (45°) of perpendicular. Oblique returns are unreliable and very sensitive
+   to heading.
+4. **Corners:** the hit is at least `cornerMargin` (3") from the end of the
+   wall, where a small pose error would change which wall is hit.
+5. **Residual:** $|z - h| \le$ `maximumResidual` (12").
+6. **Innovation:** $\nu^2 / S \le$ `innovationGate`, with
+   $S = HPH^\top + R$. The default 6.63 rejects 1% of good readings and
+   nearly everything that is not a wall, such as a robot parked in the beam.
+
+### Update
+
+For each accepted reading, in turn:
+
+$$K = P H^\top / S, \qquad \mathbf{x} \leftarrow \mathbf{x} + K\nu, \qquad
+P \leftarrow (I - KH)P(I - KH)^\top + K R K^\top$$
+
+### Heading policy
+
+The IMU heading is usually better than walls can resolve: a sensor
+mounted a degree off, or a wall that is not quite square, would bias it. By
+default (`correctHeading = false`) the heading row of $K$ is zeroed. Heading
+stays in the state and in $P$, so its uncertainty still widens $S$ and
+down-weights oblique or far readings; only its value is left to odometry.
+Because the Joseph form holds for any gain, $P$ stays exact.
+
+Since nothing shrinks it in this mode, heading uncertainty grows with turning
+and time, as an IMU's real error does: past 0.12 rad after about 2.6 minutes
+of nonstop 3 rad/s turning. That growth correctly widens $S$ and the position
+covariance, but the heading itself never changes, so the angular-spread
+correction gate (`correction.maximumSigmaTheta`) applies only when
+`correctHeading` is on. The position-spread gates still guard every
+correction.
+
+### Re-acquisition after a collision
+
+A hard shove can move the robot further than the gate allows while $P$ is
+small, and then every reading would be rejected. Obstacles only ever make a
+reading *shorter*, so a reading gated for being *longer* than expected
+points at the estimate, not the world. If, for `recoverySteps` updates in a
+row, a reading is gated long and either an opposing reading is gated short
+or nothing fused at all, the filter adds the initial uncertainty back to
+$P$ and the walls pull it in. A lone long reading while the other walls
+agree, such as a person standing just outside the field, stays gated.
+
+### Numerical safety
+
+$P$ is symmetrized after every operation and its variances are floored. If
+the state or covariance ever becomes non-finite, the filter keeps the
+odometry prediction and restarts its uncertainty rather than let NaN reach
+the driving pose.
+
+## Defaults
+
+| Parameter | Default | Meaning |
+| --- | ---: | --- |
+| `initialSigmaX` / `Y` / `Theta` | 1.0 / 1.0 / 0.035 | in, in, rad at `setPose` |
+| `motionNoise` | 0.02, 0.05, 0.01, 0.0005 | per in, in per rad, per rad, rad per in |
+| `positionRandomWalk` | 0.2 | in per √s, even when stopped |
+| `headingRandomWalk` | 0.002 | rad per √s |
+| `rangeSigmaMinimum` | 0.6 | in (V5: ±15 mm below 200 mm) |
+| `rangeSigmaFraction` | 0.05 | of range (V5: 5% above 200 mm) |
+| `rangeLatency` | 0.05 | s of sensor latency |
+| `innovationGate` | 6.63 | 99% chi-square, one degree of freedom |
+| `maximumResidual` | 12 | in |
+| `maximumIncidenceAngle` | 0.785 | rad (45°) |
+| `cornerMargin` | 3 | in |
+| `recoverySteps` | 5 | updates; 0 disables re-acquisition |
+| `correctHeading` | false | walls correct position only |
+
+The range noise comes straight from the sensor's specification, which is
+conservative: it makes the filter lean on odometry and remove drift over
+seconds rather than instantly. Once you have logged your own sensors against
+a measured wall, lowering `rangeSigmaFraction` tightens tracking. Raising
+`positionRandomWalk` lets the filter follow unmodeled pushes faster, at the
+cost of a jumpier estimate while parked.
+
+In the host test of 20 seconds of looping with 3% odometry scale error,
+unseen sideways slip, and a steady shove across the field, raw odometry
+drifts about 16" while the filter's error stays around 1.5" RMS.
+
+## Tests
+
+The core has no PROS dependency. `make -C tests test` runs it on a computer:
+Jacobian against finite differences, exact prediction through combined turns
+and drives, convergence, tracking through odometry drift, every gate,
+both heading policies, latency weighting, re-acquisition (and its two
+false-alarm cases), and covariance health over a long noisy run.
+
+<div class="odyssey-next" markdown>
+
+<p><strong>Ready to wire it up?</strong><br>The localization API covers configuration, modes, and telemetry.</p>
+
+[Open the Localization API →](../api/localization.md)
+
+</div>

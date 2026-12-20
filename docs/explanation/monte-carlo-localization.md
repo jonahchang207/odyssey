@@ -6,6 +6,17 @@ odometry supplies each MCL prediction, remains available through
 `getOdometryPose()`, and is the driving pose whenever MCL is disabled, stale, or
 not permitted to correct.
 
+For most robots the [Kalman filter](kalman-filter.md) is the better choice:
+the same sensors, modes, and gates at a fraction of the cost, with a smooth
+estimate. Select it with `LocalizationEstimator::KALMAN`.
+
+This is an advanced layer. First establish repeatable raw odometry and tuned
+motions with [Hardware Setup](../getting-started/hardware.md),
+[Configuration](../getting-started/configuration.md), and
+[Tuning](../tutorials/tuning.md).
+
+![Odyssey system flow showing optional MCL beside raw odometry](../assets/system-overview-material.svg){ .odyssey-diagram }
+
 ## Research conclusions
 
 The implementation was derived from the algorithms and APIs below, not copied
@@ -86,9 +97,11 @@ The ray starts at the transformed sensor origin, not the robot center.
 ## Algorithms
 
 Prediction transforms the raw odometry delta into robot-relative forward,
-rightward, and angular motion. Every particle applies that same local motion in
-its own heading frame. Four configurable terms increase translation noise with
-translation/rotation and angular noise with rotation/translation.
+rightward, and angular motion. The displacement is expressed in the robot frame
+at the *start* of the step, so every particle composes it at its own starting
+heading; that reproduces the odometry motion exactly even when the robot drove
+and turned during the same step. Four configurable terms increase translation
+noise with translation/rotation and angular noise with rotation/translation.
 
 Before weighting, a reading is rejected when its device is absent, the API
 returns an error/no-object sentinel, it is outside the configured range, its
@@ -157,7 +170,7 @@ Important conservative defaults:
 | maximum correction | 8 / 0.175 | inches / radians (about 10°) |
 | stable updates | 3 | consecutive gated estimates |
 | correction step | 0.5 / 0.0175 | inches / radians per update |
-| correction freshness | 200 | milliseconds since last accepted correction |
+| correction hold | 0 | ms before an unrefreshed correction expires; 0 holds it until a pose reset |
 
 These are safe starting points, not final robot tuning. In particular, measure
 mounting offsets, inside-wall coordinates, sensor confidence by distance and
@@ -173,9 +186,11 @@ limits, and execution time on the actual V5 Brain.
   raw odometry while `getLocalizedPose()` and `getLocalizationStatus()` expose
   MCL for comparison.
 - `CORRECTION` changes the chassis output only after sensor count, finite
-  weights, ESS, spread, correction magnitude, stability, stationary, and
-  freshness gates pass. It does not reset encoders or the IMU and never changes
-  motor commands.
+  weights, ESS, spread, correction magnitude, stability, and stationary gates
+  pass. An accepted correction then stays in force while the robot drives,
+  until the next accepted update or a pose reset, so the driving pose never
+  snaps back to raw odometry mid-motion. It does not reset encoders or the IMU
+  and never changes motor commands.
 
 `LocalizationStatus` is a latest-value buffer; polling it does not print or
 block the localization task. Enable `telemetryEnabled` to retain raw range,
@@ -229,3 +244,11 @@ Known limitations: the initial map contains static segments only; movable game
 objects are treated as outliers. The filter uses a known-start Gaussian rather
 than global localization, performs no aggressive kidnapped-robot recovery, and
 cannot validate robot-specific geometry or noise values without hardware logs.
+
+<div class="odyssey-next" markdown>
+
+<p><strong>Implementing this layer?</strong><br>Use the API reference for lifecycle calls and type-level behavior, then validate in shadow mode.</p>
+
+[Open the Localization API →](../api/localization.md)
+
+</div>

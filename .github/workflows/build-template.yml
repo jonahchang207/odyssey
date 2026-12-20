@@ -23,8 +23,11 @@ jobs:
         with:
           release: "14.2.Rel1"
 
+      # pros-cli 3.5 still imports sentry_sdk.configure_scope (removed in
+      # sentry-sdk 3) and reads its version through pkg_resources (removed in
+      # setuptools 81). Without these pins `pros c create-template` crashes
       - name: Install PROS CLI
-        run: pip install pros-cli
+        run: pip install pros-cli "sentry-sdk<3" "setuptools<81"
 
       # when building a release, the template version comes from the tag
       - name: Set template version from tag

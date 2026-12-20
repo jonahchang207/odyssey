@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -54,12 +55,23 @@ struct Observation {
     int confidence = 0;
 };
 
-/** Robot-relative incremental motion from the existing odometry. */
+/**
+ * Robot-relative motion between two odometry poses: the displacement
+ * expressed in the robot frame at the START of the step, plus the heading
+ * change. Composing it at the starting heading reproduces the second pose
+ * exactly, however much the robot turned in between.
+ */
 struct OdometryDelta {
+    /** displacement along the starting forward axis, inches */
     float forward = 0;
+    /** displacement along the starting rightward axis, inches */
     float rightward = 0;
+    /** heading change, radians counterclockwise */
     float theta = 0;
 };
+
+/** The OdometryDelta that moves `previous` to `current` (math-frame poses). */
+OdometryDelta deltaBetween(const Pose &previous, const Pose &current);
 
 struct MotionNoise {
     /** translation sigma per inch translated */
@@ -105,7 +117,11 @@ enum class ObservationRejection {
     LOW_CONFIDENCE,
     NO_MAP_INTERSECTION,
     EXPECTED_OUT_OF_RANGE,
-    RESIDUAL_GATE
+    RESIDUAL_GATE,
+    /** the ray meets the wall too far from perpendicular (Kalman filter) */
+    OBLIQUE_INCIDENCE,
+    /** the ray lands too close to the end of a wall (Kalman filter) */
+    NEAR_CORNER
 };
 
 struct ObservationResult {
@@ -140,11 +156,36 @@ float wrapAngle(float angle);
 /** Shortest signed math-frame angular difference target - current. */
 float shortestAngleDifference(float target, float current);
 
+/** The nearest map segment a sensor ray hits. */
+struct RayHit {
+    /** distance from the sensor origin, inches; infinity when nothing is hit */
+    float range = std::numeric_limits<float>::infinity();
+    /** index into FieldModel::segments of the segment that was hit */
+    std::size_t segment = 0;
+    /** hit position along the segment: 0 at (x1, y1), 1 at (x2, y2) */
+    float fraction = 0;
+};
+
+/**
+ * Cast a sensor's ray from its mounted origin and return the nearest hit.
+ * The range is infinity when the sensor is disabled, the pose is not finite,
+ * or no positive intersection exists.
+ */
+RayHit castRay(const Pose &pose, const SensorModel &sensor, const FieldModel &field);
+
 /**
  * Expected sensor-to-map range for a pose, or infinity when no positive
  * intersection exists. The sensor origin includes its mounting offset.
  */
 float expectedRange(const Pose &pose, const SensorModel &sensor, const FieldModel &field);
+
+/**
+ * Map-independent checks on one reading: a valid, enabled sensor, a finite
+ * range inside its limits, and enough confidence where the V5 sensor reports
+ * it. Returns NONE when the reading may be compared against the map.
+ */
+ObservationRejection checkReading(const Observation &observation,
+                                  const std::vector<SensorModel> &sensors);
 
 /** Normalize log weights with max-subtraction. Returns false on recovery. */
 bool normalizeLogWeights(const std::vector<float> &logWeights,

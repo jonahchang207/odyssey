@@ -6,31 +6,40 @@ repo_name: odyssey
 
 theme:
   name: material
-  logo: assets/logo.svg
-  favicon: assets/logo.svg
+  logo: assets/odyssey-mark.svg
+  favicon: assets/odyssey-mark.svg
+  font:
+    text: Roboto
+    code: Roboto Mono
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: deep purple
-      accent: deep purple
+      primary: indigo
+      accent: cyan
       toggle:
         icon: material/weather-night
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: deep purple
-      accent: deep purple
+      primary: indigo
+      accent: cyan
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
   features:
+    - navigation.instant
+    - navigation.tracking
     - navigation.tabs
+    - navigation.tabs.sticky
     - navigation.sections
     - navigation.top
     - navigation.footer
+    - toc.follow
     - search.suggest
     - search.highlight
     - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
 
 markdown_extensions:
   - admonition
@@ -45,11 +54,27 @@ markdown_extensions:
   - attr_list
   - md_in_html
   - tables
+  - toc:
+      permalink: true
   - pymdownx.arithmatex:
       generic: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+extra_css:
+  - stylesheets/material-2026.css
 
 extra_javascript:
   - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/jonahchang207/odyssey
+      name: Odyssey on GitHub
+
+copyright: Copyright &copy; 2026 Jonah Chang · MIT License
 
 nav:
   - Home: index.md
@@ -63,12 +88,15 @@ nav:
       - Tuning the PIDs: tutorials/tuning.md
       - Driver Control: tutorials/driver-control.md
       - Pure Pursuit Paths: tutorials/pure-pursuit.md
+      - Brain Screen & Autons: tutorials/dashboard.md
       - Team Workflow & CLI: tutorials/workflow.md
   - How It Works:
       - The Odometry Math: explanation/odometry-math.md
       - Monte Carlo Localization: explanation/monte-carlo-localization.md
+      - Kalman Filter Localization: explanation/kalman-filter.md
   - API Reference:
       - Chassis: api/chassis.md
       - Odometry: api/odometry.md
       - Localization: api/localization.md
+      - Dashboard & Autons: api/dashboard.md
       - Helpers: api/helpers.md

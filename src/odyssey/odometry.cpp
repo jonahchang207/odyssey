@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "odyssey/odometry.hpp"
+#include "odyssey/odommath.hpp"
 #include "odyssey/util.hpp"
 #include "pros/rtos.hpp"
 
@@ -21,6 +22,9 @@
 //     local translation, modeled as an arc chord
 //  4. rotate the local translation into the field frame at the average
 //     heading of the tick and accumulate
+//
+// The hardware-free math for steps 2-4 lives in odommath.cpp so it can be
+// tested on a computer (tests/odometry_tests.cpp).
 // ----------------------------------------------------------------------------
 
 namespace odyssey {
@@ -30,11 +34,22 @@ static OdomSensors odomSensors = {nullptr, nullptr, nullptr, nullptr, nullptr};
 static Pose odomPose(0, 0, M_PI_2);
 static std::uint32_t resetGeneration = 0;
 
-static float prevVertical1 = 0;
-static float prevVertical2 = 0;
-static float prevHorizontal1 = 0;
-static float prevHorizontal2 = 0;
-static float prevImuRotation = 0;
+/**
+ * A sensor's last good reading. Invalid until the first good read, and again
+ * after any failed read. Stored as double: the IMU reports double, and
+ * truncating the baseline to float leaked a rounding residual into every
+ * tick's heading change, even with the robot sitting still
+ */
+struct Baseline {
+        double value = 0;
+        bool valid = false;
+};
+
+static Baseline vertical1Baseline;
+static Baseline vertical2Baseline;
+static Baseline horizontal1Baseline;
+static Baseline horizontal2Baseline;
+static Baseline imuBaseline;
 
 static pros::Task* trackingTask = nullptr;
 static pros::Mutex poseMutex;
@@ -65,36 +80,46 @@ void setPose(Pose pose, bool radians) {
 }
 
 /**
- * @brief Re-read all sensors so the next update starts from a clean baseline
+ * @brief Forget every baseline so the next update re-reads all sensors
  */
 static void resetBaselines() {
-    prevVertical1 = odomSensors.vertical1 ? odomSensors.vertical1->getDistanceTraveled() : 0;
-    prevVertical2 = odomSensors.vertical2 ? odomSensors.vertical2->getDistanceTraveled() : 0;
-    prevHorizontal1 = odomSensors.horizontal1 ? odomSensors.horizontal1->getDistanceTraveled() : 0;
-    prevHorizontal2 = odomSensors.horizontal2 ? odomSensors.horizontal2->getDistanceTraveled() : 0;
-    if (odomSensors.imu) {
-        const double rotation = odomSensors.imu->get_rotation();
-        prevImuRotation = std::isfinite(rotation) ? rotation : 0;
+    vertical1Baseline = {};
+    vertical2Baseline = {};
+    horizontal1Baseline = {};
+    horizontal2Baseline = {};
+    imuBaseline = {};
+}
+
+/**
+ * @brief Read a tracking wheel's travel since the last tick
+ *
+ * A failed read (e.g. an unplugged sensor returning PROS_ERR) invalidates the
+ * baseline, and the next good read only re-baselines: a sensor that loses
+ * power restarts its count when it reconnects, so differencing across the gap
+ * would produce a huge false jump.
+ *
+ * @return true if the wheel exists and produced a usable delta this tick
+ */
+static bool readWheel(TrackingWheel* wheel, Baseline& baseline, WheelDelta& delta) {
+    if (wheel == nullptr) return false;
+    const float distance = wheel->getDistanceTraveled();
+    if (!std::isfinite(distance)) {
+        baseline.valid = false;
+        return false;
     }
+    const bool usable = baseline.valid;
+    delta = {static_cast<float>(distance - baseline.value), wheel->getOffset()};
+    baseline = {distance, true};
+    return usable;
 }
 
 void update() {
-    // 1. read sensors and compute deltas
-    const float vertical1 = odomSensors.vertical1 ? odomSensors.vertical1->getDistanceTraveled() : 0;
-    const float vertical2 = odomSensors.vertical2 ? odomSensors.vertical2->getDistanceTraveled() : 0;
-    const float horizontal1 =
-        odomSensors.horizontal1 ? odomSensors.horizontal1->getDistanceTraveled() : 0;
-    const float horizontal2 =
-        odomSensors.horizontal2 ? odomSensors.horizontal2->getDistanceTraveled() : 0;
-
-    const float deltaVertical1 = vertical1 - prevVertical1;
-    const float deltaVertical2 = vertical2 - prevVertical2;
-    const float deltaHorizontal1 = horizontal1 - prevHorizontal1;
-    const float deltaHorizontal2 = horizontal2 - prevHorizontal2;
-    prevVertical1 = vertical1;
-    prevVertical2 = vertical2;
-    prevHorizontal1 = horizontal1;
-    prevHorizontal2 = horizontal2;
+    // 1. read sensor deltas. A missing or failed wheel is left out this tick
+    WheelDelta v1, v2, h1, h2;
+    const bool hasV1 = readWheel(odomSensors.vertical1, vertical1Baseline, v1);
+    const bool hasV2 = readWheel(odomSensors.vertical2, vertical2Baseline, v2);
+    const bool hasH1 = readWheel(odomSensors.horizontal1, horizontal1Baseline, h1);
+    const bool hasH2 = readWheel(odomSensors.horizontal2, horizontal2Baseline, h2);
 
     // 2. heading change. IMU is preferred; if it is missing or returns an
     // error this tick, fall back to the difference between parallel wheels
@@ -103,72 +128,45 @@ void update() {
     if (odomSensors.imu) {
         const double imuRotation = odomSensors.imu->get_rotation();
         if (std::isfinite(imuRotation)) {
-            // IMU rotation is clockwise positive; internal theta is CCW positive
-            deltaTheta = -degToRad(imuRotation - prevImuRotation);
-            prevImuRotation = imuRotation;
-            headingFound = true;
+            if (imuBaseline.valid) {
+                // IMU rotation is clockwise positive; internal theta is CCW
+                deltaTheta = -degToRad(static_cast<float>(imuRotation - imuBaseline.value));
+                headingFound = true;
+            }
+            imuBaseline = {imuRotation, true};
+        } else {
+            // an IMU that drops out recalibrates and restarts from 0 when it
+            // reconnects, so re-baseline after any failure
+            imuBaseline.valid = false;
         }
     }
-    if (!headingFound && odomSensors.vertical1 && odomSensors.vertical2) {
-        const float offsetDiff =
-            odomSensors.vertical1->getOffset() - odomSensors.vertical2->getOffset();
-        if (offsetDiff != 0) {
-            deltaTheta = (deltaVertical1 - deltaVertical2) / offsetDiff;
-            headingFound = true;
-        }
+    if (!headingFound && hasV1 && hasV2 && v1.offset != v2.offset) {
+        deltaTheta = verticalPairHeading(v1, v2);
+        headingFound = true;
     }
-    if (!headingFound && odomSensors.horizontal1 && odomSensors.horizontal2) {
-        const float offsetDiff =
-            odomSensors.horizontal1->getOffset() - odomSensors.horizontal2->getOffset();
-        if (offsetDiff != 0) {
-            deltaTheta = (deltaHorizontal2 - deltaHorizontal1) / offsetDiff;
-            headingFound = true;
-        }
+    if (!headingFound && hasH1 && hasH2 && h1.offset != h2.offset) {
+        deltaTheta = horizontalPairHeading(h1, h2);
+        headingFound = true;
     }
     // if no heading source exists at all, deltaTheta stays 0 and tracking is
     // translation-only
 
     // 3. local translation arcs. A wheel's reading includes the distance it
-    // swept while the robot rotated, so subtract the rotation component:
-    //   forward arc  = deltaVertical   - offset * deltaTheta
-    //   rightward arc = deltaHorizontal + offset * deltaTheta
+    // swept while the robot rotated, so remove the rotation component
     std::vector<float> forwardEstimates;
-    if (odomSensors.vertical1)
-        forwardEstimates.push_back(deltaVertical1 -
-                                   odomSensors.vertical1->getOffset() * deltaTheta);
-    if (odomSensors.vertical2)
-        forwardEstimates.push_back(deltaVertical2 -
-                                   odomSensors.vertical2->getOffset() * deltaTheta);
+    if (hasV1) forwardEstimates.push_back(verticalArc(v1, deltaTheta));
+    if (hasV2) forwardEstimates.push_back(verticalArc(v2, deltaTheta));
     const float forwardArc = avg(forwardEstimates);
 
     std::vector<float> rightwardEstimates;
-    if (odomSensors.horizontal1)
-        rightwardEstimates.push_back(deltaHorizontal1 +
-                                     odomSensors.horizontal1->getOffset() * deltaTheta);
-    if (odomSensors.horizontal2)
-        rightwardEstimates.push_back(deltaHorizontal2 +
-                                     odomSensors.horizontal2->getOffset() * deltaTheta);
+    if (hasH1) rightwardEstimates.push_back(horizontalArc(h1, deltaTheta));
+    if (hasH2) rightwardEstimates.push_back(horizontalArc(h2, deltaTheta));
     const float rightwardArc = avg(rightwardEstimates);
 
-    // convert the arcs to straight-line chords
-    float localY; // forward
-    float localX; // rightward
-    if (deltaTheta == 0) {
-        localY = forwardArc;
-        localX = rightwardArc;
-    } else {
-        const float chordFactor = 2.0f * std::sin(deltaTheta / 2.0f);
-        localY = chordFactor * (forwardArc / deltaTheta);
-        localX = chordFactor * (rightwardArc / deltaTheta);
-    }
-
-    // 4. rotate the local chord into the field frame at the tick's average
-    // heading and accumulate
+    // 4. convert the arcs to a chord, rotate it into the field frame at the
+    // tick's average heading, and accumulate
     poseMutex.take(TIMEOUT_MAX);
-    const float avgTheta = odomPose.theta + deltaTheta / 2.0f;
-    odomPose.x += localY * std::cos(avgTheta) + localX * std::sin(avgTheta);
-    odomPose.y += localY * std::sin(avgTheta) - localX * std::cos(avgTheta);
-    odomPose.theta += deltaTheta;
+    odomPose = integrateArc(odomPose, forwardArc, rightwardArc, deltaTheta);
     poseMutex.give();
 }
 

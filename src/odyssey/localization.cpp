@@ -24,8 +24,23 @@ struct RigidCorrection {
     bool valid = false;
 };
 
+/** What the service needs from either estimator's step. */
+struct EstimatorStep {
+    mcl::Estimate estimate;
+    std::size_t validSensorCount = 0;
+    std::size_t raycastCount = 0;
+    float measurementQuality = 0;
+    bool measurementAccepted = false;
+    bool finite = true;
+    /** particle filter only */
+    float effectiveSampleSize = 0;
+    bool resampled = false;
+};
+
 LocalizationConfig serviceConfig;
-mcl::Filter *filter = nullptr;
+// exactly one estimator exists once configured, chosen by serviceConfig.estimator
+mcl::Filter *particleFilter = nullptr;
+ekf::Filter *kalmanFilter = nullptr;
 pros::Task *localizationTask = nullptr;
 pros::Mutex serviceMutex;
 pros::Mutex statusMutex;
@@ -42,6 +57,58 @@ std::vector<SensorTelemetry> sensorBuffer;
 std::size_t stableUpdateCount = 0;
 std::uint64_t totalExecutionTimeUs = 0;
 std::uint32_t executionCount = 0;
+std::uint32_t previousUpdateMs = 0;
+
+bool usingKalman() { return serviceConfig.estimator == LocalizationEstimator::KALMAN; }
+
+/**
+ * The angular-spread gate guards heading corrections. A Kalman filter that
+ * leaves heading to odometry never changes it, and already folds heading
+ * uncertainty into its position covariance, so gating on it there would only
+ * switch corrections off as the IMU's uncertainty grows over a session.
+ */
+bool headingSpreadGated() { return !usingKalman() || serviceConfig.kalman.correctHeading; }
+
+EstimatorStep stepEstimator(const mcl::OdometryDelta &delta, float dtSeconds) {
+    EstimatorStep step;
+    if (usingKalman()) {
+        const ekf::StepStatus status = kalmanFilter->step(delta, observationBuffer, dtSeconds);
+        step.estimate = status.estimate;
+        step.validSensorCount = status.fusedCount;
+        step.raycastCount = status.raycastCount;
+        step.measurementQuality = status.measurementQuality;
+        step.measurementAccepted = status.fusedCount > 0;
+        step.finite = status.finite;
+    } else {
+        const mcl::StepStatus status = particleFilter->step(delta, observationBuffer);
+        step.estimate = status.estimate;
+        step.validSensorCount = status.validSensorCount;
+        step.raycastCount = status.raycastCount;
+        step.measurementQuality = status.measurementQuality;
+        step.measurementAccepted = status.measurementAccepted;
+        step.finite = status.weightsFinite;
+        step.effectiveSampleSize = status.effectiveSampleSize;
+        step.resampled = status.resampled;
+    }
+    return step;
+}
+
+const std::vector<mcl::ObservationResult> &estimatorResults() {
+    return usingKalman() ? kalmanFilter->observationResults()
+                         : particleFilter->observationResults();
+}
+
+/** Uncertainty and health checks shared by the correction gate and status. */
+bool confidentEstimate(const EstimatorStep &step) {
+    const CorrectionConfig &gates = serviceConfig.correction;
+    const bool samplesHealthy =
+        usingKalman() || step.effectiveSampleSize >= gates.minimumEffectiveSampleSizeRatio *
+                                                         serviceConfig.filter.particleCount;
+    return step.finite && step.validSensorCount >= gates.minimumValidSensors && samplesHealthy &&
+           std::sqrt(step.estimate.varianceX) <= gates.maximumSigmaX &&
+           std::sqrt(step.estimate.varianceY) <= gates.maximumSigmaY &&
+           (!headingSpreadGated() || step.estimate.sigmaTheta <= gates.maximumSigmaTheta);
+}
 
 Pose convertPose(Pose pose, bool radians) {
     if (radians)
@@ -71,6 +138,13 @@ RigidCorrection correctionFor(const Pose &odometryPose, const Pose &fieldPose) {
     return result;
 }
 
+/** Whether an accepted correction is still in force at nowMs. */
+bool correctionInForce(const RigidCorrection &transform, std::uint32_t timestampMs,
+                       std::uint32_t nowMs) {
+    const std::uint32_t maximumAge = serviceConfig.correction.maximumPoseAgeMs;
+    return transform.valid && (maximumAge == 0 || nowMs - timestampMs <= maximumAge);
+}
+
 Pose rawOutputPose(const Pose &rawPose) {
     if (!running.load() || activeMode.load() != LocalizationMode::CORRECTION)
         return rawPose;
@@ -79,40 +153,28 @@ Pose rawOutputPose(const Pose &rawPose) {
     const RigidCorrection snapshot = correction;
     const std::uint32_t timestampMs = correctionTimestampMs;
     statusMutex.give();
-    const std::uint32_t age = pros::millis() - timestampMs;
-    if (!snapshot.valid || age > serviceConfig.correction.maximumPoseAgeMs)
+    if (!correctionInForce(snapshot, timestampMs, pros::millis()))
         return rawPose;
     return applyCorrection(rawPose, snapshot);
 }
 
-mcl::OdometryDelta calculateDelta(const Pose &previous, const Pose &current) {
-    const float deltaX = current.x - previous.x;
-    const float deltaY = current.y - previous.y;
-    return {
-        deltaX * std::cos(previous.theta) + deltaY * std::sin(previous.theta),
-        deltaX * std::sin(previous.theta) - deltaY * std::cos(previous.theta),
-        mcl::shortestAngleDifference(current.theta, previous.theta),
-    };
-}
-
-CorrectionRejection evaluateCorrection(const mcl::StepStatus &filterStatus,
-                                       const mcl::OdometryDelta &delta, const Pose &rawPose,
-                                       const Pose &localizedPose) {
+CorrectionRejection evaluateCorrection(const EstimatorStep &step, const mcl::OdometryDelta &delta,
+                                       const Pose &rawPose, const Pose &localizedPose) {
     const CorrectionConfig &gates = serviceConfig.correction;
-    if (!filterStatus.measurementAccepted)
+    if (!step.measurementAccepted)
         return CorrectionRejection::NO_MEASUREMENT;
-    if (filterStatus.validSensorCount < gates.minimumValidSensors)
+    if (step.validSensorCount < gates.minimumValidSensors)
         return CorrectionRejection::INSUFFICIENT_SENSORS;
-    if (!filterStatus.weightsFinite || !std::isfinite(localizedPose.x) ||
-        !std::isfinite(localizedPose.y) || !std::isfinite(localizedPose.theta))
+    if (!step.finite || !std::isfinite(localizedPose.x) || !std::isfinite(localizedPose.y) ||
+        !std::isfinite(localizedPose.theta))
         return CorrectionRejection::NONFINITE;
-    if (filterStatus.effectiveSampleSize <
-        gates.minimumEffectiveSampleSizeRatio * serviceConfig.filter.particleCount)
+    if (!usingKalman() && step.effectiveSampleSize < gates.minimumEffectiveSampleSizeRatio *
+                                                         serviceConfig.filter.particleCount)
         return CorrectionRejection::LOW_EFFECTIVE_SAMPLE_SIZE;
-    if (std::sqrt(filterStatus.estimate.varianceX) > gates.maximumSigmaX ||
-        std::sqrt(filterStatus.estimate.varianceY) > gates.maximumSigmaY)
+    if (std::sqrt(step.estimate.varianceX) > gates.maximumSigmaX ||
+        std::sqrt(step.estimate.varianceY) > gates.maximumSigmaY)
         return CorrectionRejection::EXCESSIVE_POSITION_SPREAD;
-    if (filterStatus.estimate.sigmaTheta > gates.maximumSigmaTheta)
+    if (headingSpreadGated() && step.estimate.sigmaTheta > gates.maximumSigmaTheta)
         return CorrectionRejection::EXCESSIVE_ANGULAR_SPREAD;
 
     const Pose currentOutput = applyCorrection(rawPose, correction);
@@ -148,8 +210,12 @@ void updateCorrection(const Pose &rawPose, const Pose &localizedPose) {
 }
 
 void initializeAtOdometry(const OdometryState &state) {
-    filter->initialize(state.pose);
+    if (particleFilter != nullptr)
+        particleFilter->initialize(state.pose);
+    if (kalmanFilter != nullptr)
+        kalmanFilter->initialize(state.pose);
     previousOdometry = state;
+    previousUpdateMs = pros::millis();
     statusMutex.take(TIMEOUT_MAX);
     correction = {};
     correctionTimestampMs = 0;
@@ -160,22 +226,27 @@ void initializeAtOdometry(const OdometryState &state) {
 void localizationUpdate() {
     const std::uint64_t startedUs = pros::micros();
     serviceMutex.take(TIMEOUT_MAX);
-    if (!running.load() || filter == nullptr) {
+    if (!running.load() || (particleFilter == nullptr && kalmanFilter == nullptr)) {
         serviceMutex.give();
         return;
     }
 
     const OdometryState odometry = getOdometryState();
-    mcl::OdometryDelta delta = calculateDelta(previousOdometry.pose, odometry.pose);
+    const std::uint32_t nowMs = pros::millis();
+    float dtSeconds = static_cast<float>(nowMs - previousUpdateMs) / 1000.0f;
+    previousUpdateMs = nowMs;
+    mcl::OdometryDelta delta = mcl::deltaBetween(previousOdometry.pose, odometry.pose);
     CorrectionRejection forcedRejection = CorrectionRejection::NONE;
     if (odometry.resetGeneration != previousOdometry.resetGeneration) {
         initializeAtOdometry(odometry);
         delta = {};
+        dtSeconds = 0;
         forcedRejection = CorrectionRejection::ODOMETRY_RESET;
     } else if (std::hypot(delta.forward, delta.rightward) > serviceConfig.maximumOdometryDelta ||
                std::fabs(delta.theta) > serviceConfig.maximumOdometryRotationDelta) {
         initializeAtOdometry(odometry);
         delta = {};
+        dtSeconds = 0;
         forcedRejection = CorrectionRejection::ODOMETRY_DISCONTINUITY;
     }
     previousOdometry = odometry;
@@ -197,12 +268,11 @@ void localizationUpdate() {
                 rawRange, rawConfidence, rangeInches, 0, 0, mcl::ObservationRejection::NONE};
     }
 
-    const mcl::StepStatus filterStatus = filter->step(delta, observationBuffer);
-    const Pose localizedPose = filterStatus.estimate.pose;
-    CorrectionRejection rejection =
-        forcedRejection != CorrectionRejection::NONE
-            ? forcedRejection
-            : evaluateCorrection(filterStatus, delta, odometry.pose, localizedPose);
+    const EstimatorStep step = stepEstimator(delta, dtSeconds);
+    const Pose localizedPose = step.estimate.pose;
+    CorrectionRejection rejection = forcedRejection != CorrectionRejection::NONE
+                                        ? forcedRejection
+                                        : evaluateCorrection(step, delta, odometry.pose, localizedPose);
     if (rejection == CorrectionRejection::NONE)
         stableUpdateCount++;
     else
@@ -226,9 +296,8 @@ void localizationUpdate() {
     }
 
     const std::uint32_t finishedMs = pros::millis();
-    const bool correctionFresh = correction.valid && finishedMs - correctionTimestampMs <=
-                                                         serviceConfig.correction.maximumPoseAgeMs;
-    const Pose outputPose = activeMode.load() == LocalizationMode::CORRECTION && correctionFresh
+    const Pose outputPose = activeMode.load() == LocalizationMode::CORRECTION &&
+                                    correctionInForce(correction, correctionTimestampMs, finishedMs)
                                 ? applyCorrection(odometry.pose, correction)
                                 : odometry.pose;
     const std::uint32_t executionUs = static_cast<std::uint32_t>(pros::micros() - startedUs);
@@ -236,7 +305,7 @@ void localizationUpdate() {
     executionCount++;
 
     if (serviceConfig.telemetryEnabled) {
-        const std::vector<mcl::ObservationResult> &results = filter->observationResults();
+        const std::vector<mcl::ObservationResult> &results = estimatorResults();
         for (std::size_t index = 0; index < std::min(results.size(), sensorBuffer.size());
              ++index) {
             sensorBuffer[index].predictedRangeInches = results[index].expectedRange;
@@ -247,36 +316,28 @@ void localizationUpdate() {
 
     LocalizationStatus next;
     next.mode = activeMode.load();
-    const bool confidentEstimate =
-        filterStatus.weightsFinite &&
-        filterStatus.validSensorCount >= serviceConfig.correction.minimumValidSensors &&
-        filterStatus.effectiveSampleSize >=
-            serviceConfig.correction.minimumEffectiveSampleSizeRatio *
-                serviceConfig.filter.particleCount &&
-        std::sqrt(filterStatus.estimate.varianceX) <= serviceConfig.correction.maximumSigmaX &&
-        std::sqrt(filterStatus.estimate.varianceY) <= serviceConfig.correction.maximumSigmaY &&
-        filterStatus.estimate.sigmaTheta <= serviceConfig.correction.maximumSigmaTheta;
+    next.estimator = serviceConfig.estimator;
     next.state =
-        !filterStatus.measurementAccepted
+        !step.measurementAccepted
             ? LocalizationState::ODOMETRY_ONLY
-            : (confidentEstimate ? LocalizationState::TRACKING : LocalizationState::DEGRADED);
+            : (confidentEstimate(step) ? LocalizationState::TRACKING : LocalizationState::DEGRADED);
     next.odometryPose = odometry.pose;
     next.localizedPose = localizedPose;
     next.outputPose = outputPose;
     next.odometryToLocalizedDistance = odometry.pose.distance(localizedPose);
     next.odometryToLocalizedHeading =
         mcl::shortestAngleDifference(localizedPose.theta, odometry.pose.theta);
-    next.varianceX = filterStatus.estimate.varianceX;
-    next.varianceY = filterStatus.estimate.varianceY;
-    next.sigmaTheta = filterStatus.estimate.sigmaTheta;
-    next.effectiveSampleSize = filterStatus.effectiveSampleSize;
-    next.measurementQuality = filterStatus.measurementQuality;
-    next.validSensorCount = filterStatus.validSensorCount;
-    next.particleCount = serviceConfig.filter.particleCount;
-    next.raycastCount = filterStatus.raycastCount;
-    next.measurementAccepted = filterStatus.measurementAccepted;
-    next.weightsFinite = filterStatus.weightsFinite;
-    next.resampled = filterStatus.resampled;
+    next.varianceX = step.estimate.varianceX;
+    next.varianceY = step.estimate.varianceY;
+    next.sigmaTheta = step.estimate.sigmaTheta;
+    next.effectiveSampleSize = step.effectiveSampleSize;
+    next.measurementQuality = step.measurementQuality;
+    next.validSensorCount = step.validSensorCount;
+    next.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
+    next.raycastCount = step.raycastCount;
+    next.measurementAccepted = step.measurementAccepted;
+    next.weightsFinite = step.finite;
+    next.resampled = step.resampled;
     next.correctionAccepted = correctionAccepted;
     next.correctionRejection = rejection;
     next.timestampMs = finishedMs;
@@ -309,16 +370,24 @@ void taskLoop() {
 } // namespace
 
 bool configureLocalization(const LocalizationConfig &config) {
-    if (running.load() || config.filter.particleCount == 0 || config.field.segments.empty())
+    const bool kalman = config.estimator == LocalizationEstimator::KALMAN;
+    if (running.load() || (!kalman && config.filter.particleCount == 0) ||
+        config.field.segments.empty())
         return false;
     serviceMutex.take(TIMEOUT_MAX);
     std::vector<mcl::SensorModel> models;
     models.reserve(config.distanceSensors.size());
     for (const DistanceSensorConfig &sensor : config.distanceSensors)
         models.push_back(sensor.model);
-    delete filter;
+    delete particleFilter;
+    delete kalmanFilter;
+    particleFilter = nullptr;
+    kalmanFilter = nullptr;
     serviceConfig = config;
-    filter = new mcl::Filter(config.filter, config.field, std::move(models));
+    if (kalman)
+        kalmanFilter = new ekf::Filter(config.kalman, config.field, std::move(models));
+    else
+        particleFilter = new mcl::Filter(config.filter, config.field, std::move(models));
     observationBuffer.resize(config.distanceSensors.size());
     sensorBuffer.resize(config.distanceSensors.size());
     activePeriodMs.store(std::max<std::uint32_t>(config.updatePeriodMs, 10));
@@ -328,21 +397,31 @@ bool configureLocalization(const LocalizationConfig &config) {
     return true;
 }
 
+std::optional<LocalizationConfig> getLocalizationConfig() {
+    if (!configured.load())
+        return std::nullopt;
+    serviceMutex.take(TIMEOUT_MAX);
+    LocalizationConfig copy = serviceConfig;
+    serviceMutex.give();
+    return copy;
+}
+
 bool startLocalization() {
     if (!configured.load() || running.load())
         return configured.load();
     serviceMutex.take(TIMEOUT_MAX);
     const OdometryState odometry = getOdometryState();
-    if (serviceConfig.filter.randomSeed == 0)
-        filter->setSeed(pros::millis() ^ 0x9e3779b9U);
+    if (particleFilter != nullptr && serviceConfig.filter.randomSeed == 0)
+        particleFilter->setSeed(pros::millis() ^ 0x9e3779b9U);
     initializeAtOdometry(odometry);
     statusMutex.take(TIMEOUT_MAX);
     latestStatus = {};
     latestStatus.mode = activeMode.load();
+    latestStatus.estimator = serviceConfig.estimator;
     latestStatus.odometryPose = odometry.pose;
     latestStatus.localizedPose = odometry.pose;
     latestStatus.outputPose = odometry.pose;
-    latestStatus.particleCount = serviceConfig.filter.particleCount;
+    latestStatus.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
     if (serviceConfig.telemetryEnabled)
         latestStatus.sensors.resize(serviceConfig.distanceSensors.size());
     statusMutex.give();

@@ -1,0 +1,397 @@
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <optional>
+#include <string>
+
+#include "dashboardview.hpp"
+#include "framebuffer.hpp"
+#include "odyssey/dashboard.hpp"
+#include "odyssey/localization.hpp"
+#include "odyssey/util.hpp"
+#include "pros/distance.hpp"
+#include "pros/error.h"
+#include "pros/misc.hpp"
+#include "pros/rtos.hpp"
+#include "pros/screen.hpp"
+
+// ----------------------------------------------------------------------------
+// The brain-screen dashboard: a low-priority task that gathers robot state
+// into a snapshot, renders it with dashboard::View into an off-screen
+// framebuffer, and blits the whole frame with pros::screen::copy_area. It
+// never uses pros::screen's text functions, which leak their formatted
+// string on every call and treat it as a printf format.
+// ----------------------------------------------------------------------------
+
+namespace odyssey {
+namespace {
+
+constexpr std::uint32_t kInputPeriodMs = 20;
+constexpr std::uint32_t kConfigRefreshMs = 1000;
+// the controller screen drops writes closer together than ~50 ms
+constexpr std::uint32_t kControllerWriteGapMs = 100;
+constexpr std::size_t kControllerColumns = 15;
+constexpr int kControllerLines = 2;
+constexpr std::int32_t kNoObjectDistance = 9999;
+constexpr float kMillimetersPerInch = 25.4f;
+constexpr const char* kSelectionFile = "/usd/odyssey_auton.txt";
+
+// written once by startDashboard before the task starts, then read-only
+std::atomic<AutonSelector*> selectorPointer {nullptr};
+DashboardConfig dashboardConfig;
+dashboard::View* view = nullptr;
+dashboard::Framebuffer* framebuffer = nullptr;
+pros::Task* dashboardTask = nullptr;
+std::atomic<bool> active {false};
+
+pros::Controller controller(pros::E_CONTROLLER_MASTER);
+
+// state owned by the dashboard task
+std::optional<LocalizationConfig> localizationConfig;
+std::uint32_t lastConfigRefreshMs = 0;
+std::int32_t lastPressCount = 0;
+bool previousLeft = false;
+bool previousRight = false;
+std::string controllerSent[kControllerLines];
+bool controllerOwned = false;
+std::uint32_t lastControllerWriteMs = 0;
+
+/** autonomous is running under competition control: the selection is frozen */
+bool selectionLocked() {
+    return pros::competition::is_autonomous() && !pros::competition::is_disabled();
+}
+
+/** the controller arrows may change the auton: connected to a field or switch and disabled */
+bool controllerSelecting() {
+    return dashboardConfig.controllerSelection && pros::competition::is_connected() &&
+           pros::competition::is_disabled();
+}
+
+// ---------------------------------------------------------------------------
+// selection persistence on the micro SD card
+// ---------------------------------------------------------------------------
+
+void restoreSelection(AutonSelector& selector) {
+    if (!pros::usd::is_installed()) return;
+    std::FILE* file = std::fopen(kSelectionFile, "r");
+    if (file == nullptr) return;
+    char name[128] = {};
+    if (std::fgets(name, sizeof(name), file) != nullptr) {
+        name[std::strcspn(name, "\r\n")] = '\0';
+        selector.select(std::string(name));
+    }
+    std::fclose(file);
+}
+
+void saveSelection(const AutonSelector& selector) {
+    const Auton* auton = selector.selected();
+    if (!dashboardConfig.rememberSelection || auton == nullptr || !pros::usd::is_installed()) return;
+    std::FILE* file = std::fopen(kSelectionFile, "w");
+    if (file == nullptr) return;
+    std::fputs(auton->name.c_str(), file);
+    std::fputc('\n', file);
+    std::fclose(file);
+}
+
+// ---------------------------------------------------------------------------
+// input
+// ---------------------------------------------------------------------------
+
+void pollTouch(AutonSelector& selector) {
+    const pros::screen_touch_status_s_t touch = pros::screen::touch_status();
+    if (touch.touch_status == pros::E_TOUCH_ERROR || touch.press_count == lastPressCount) return;
+    lastPressCount = touch.press_count; // a new press since the last poll
+    if (selectionLocked()) return;
+    switch (view->hitTest(touch.x, touch.y)) {
+        case dashboard::TouchTarget::Previous: selector.previous(); break;
+        case dashboard::TouchTarget::Next: selector.next(); break;
+        case dashboard::TouchTarget::None: break;
+    }
+}
+
+void pollController(AutonSelector& selector) {
+    // our own edge detection: get_digital_new_press shares its state with
+    // every caller, so using it here could swallow the driver code's presses
+    const bool left = controller.get_digital(pros::E_CONTROLLER_DIGITAL_LEFT) == 1;
+    const bool right = controller.get_digital(pros::E_CONTROLLER_DIGITAL_RIGHT) == 1;
+    if (controllerSelecting()) {
+        if (left && !previousLeft) selector.previous();
+        if (right && !previousRight) selector.next();
+    }
+    previousLeft = left;
+    previousRight = right;
+}
+
+// ---------------------------------------------------------------------------
+// controller screen
+// ---------------------------------------------------------------------------
+
+std::string controllerLine(std::string text) {
+    text.resize(kControllerColumns, ' ');
+    return text;
+}
+
+/** mirror the selection on the controller while it can be changed, then clear it */
+void updateControllerScreen(const AutonSelector& selector, std::uint32_t nowMs) {
+    if (!dashboardConfig.controllerDisplay) return;
+    std::string desired[kControllerLines];
+    if (controllerSelecting()) {
+        if (!controllerOwned) {
+            controllerOwned = true;
+            for (std::string& sent : controllerSent) sent.clear(); // force a rewrite
+        }
+        const Auton* auton = selector.selected();
+        desired[0] = controllerLine(auton == nullptr
+                                        ? "AUTON"
+                                        : "AUTON " + std::to_string(selector.selectedIndex() + 1) +
+                                              "/" + std::to_string(selector.size()));
+        desired[1] = controllerLine(auton == nullptr ? "NONE" : auton->name);
+    } else if (controllerOwned) {
+        for (std::string& line : desired) line = controllerLine("");
+    } else {
+        return;
+    }
+
+    if (nowMs - lastControllerWriteMs >= kControllerWriteGapMs) {
+        for (int line = 0; line < kControllerLines; line++) {
+            if (desired[line] == controllerSent[line]) continue;
+            if (controller.set_text(line, 0, desired[line]) == 1) controllerSent[line] = desired[line];
+            lastControllerWriteMs = nowMs;
+            break; // one write per gap
+        }
+    }
+    if (!controllerSelecting() && controllerSent[0] == desired[0] && controllerSent[1] == desired[1])
+        controllerOwned = false; // cleared; leave the controller screen to the user
+}
+
+// ---------------------------------------------------------------------------
+// snapshot
+// ---------------------------------------------------------------------------
+
+const char* modeLabel(LocalizationMode mode) {
+    switch (mode) {
+        case LocalizationMode::DISABLED: return "DISABLED";
+        case LocalizationMode::SHADOW: return "SHADOW";
+        case LocalizationMode::CORRECTION: return "CORRECTION";
+    }
+    return "";
+}
+
+const char* stateLabel(LocalizationState state) {
+    switch (state) {
+        case LocalizationState::UNINITIALIZED: return "IDLE";
+        case LocalizationState::ODOMETRY_ONLY: return "ODOM ONLY";
+        case LocalizationState::DEGRADED: return "DEGRADED";
+        case LocalizationState::TRACKING: return "TRACKING";
+    }
+    return "";
+}
+
+const char* rejectionLabel(mcl::ObservationRejection rejection) {
+    switch (rejection) {
+        case mcl::ObservationRejection::NONE: return "OK";
+        case mcl::ObservationRejection::DISABLED: return "OFF";
+        case mcl::ObservationRejection::INVALID_INDEX: return "BAD INDEX";
+        case mcl::ObservationRejection::NONFINITE: return "NO READING";
+        case mcl::ObservationRejection::OUT_OF_RANGE: return "RANGE";
+        case mcl::ObservationRejection::LOW_CONFIDENCE: return "LOW CONF";
+        case mcl::ObservationRejection::NO_MAP_INTERSECTION: return "NO WALL";
+        case mcl::ObservationRejection::EXPECTED_OUT_OF_RANGE: return "WALL FAR";
+        case mcl::ObservationRejection::RESIDUAL_GATE: return "GATED";
+        case mcl::ObservationRejection::OBLIQUE_INCIDENCE: return "ANGLE";
+        case mcl::ObservationRejection::NEAR_CORNER: return "CORNER";
+    }
+    return "?";
+}
+
+/** name a sensor by the way it faces: FRONT, LEFT, BACK or RIGHT */
+std::string directionLabel(float yaw) {
+    const float wrapped = mcl::wrapAngle(yaw);
+    const float quarter = static_cast<float>(M_PI) / 4;
+    if (std::fabs(wrapped) < quarter) return "FRONT";
+    if (wrapped >= quarter && wrapped < 3 * quarter) return "LEFT";
+    if (wrapped <= -quarter && wrapped > -3 * quarter) return "RIGHT";
+    return "BACK";
+}
+
+void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
+                const LocalizationStatus& status, const Pose& pose) {
+    // label by direction, numbering duplicates ("FRONT 1", "FRONT 2")
+    std::vector<std::string> labels;
+    for (const DistanceSensorConfig& sensor : config.distanceSensors)
+        labels.push_back(directionLabel(sensor.model.yaw));
+    const bool judged = status.state != LocalizationState::UNINITIALIZED &&
+                        status.mode != LocalizationMode::DISABLED;
+
+    for (std::size_t i = 0; i < config.distanceSensors.size(); i++) {
+        const DistanceSensorConfig& sensor = config.distanceSensors[i];
+        dashboard::SensorReadout readout;
+        readout.label = labels[i];
+        if (std::count(labels.begin(), labels.end(), labels[i]) > 1) {
+            const std::size_t ordinal =
+                std::count(labels.begin(), labels.begin() + static_cast<std::ptrdiff_t>(i) + 1, labels[i]);
+            readout.label += " " + std::to_string(ordinal);
+        }
+
+        const std::int32_t raw = sensor.device != nullptr ? sensor.device->get() : PROS_ERR;
+        if (raw == PROS_ERR) {
+            readout.health = dashboard::SensorHealth::Offline;
+        } else if (raw == kNoObjectDistance || raw < 0) {
+            readout.health = dashboard::SensorHealth::NoObject;
+        } else {
+            readout.rangeInches = raw / kMillimetersPerInch;
+            readout.health = dashboard::SensorHealth::Raw;
+            if (judged && i < status.sensors.size()) {
+                const mcl::ObservationRejection rejection = status.sensors[i].rejection;
+                readout.health = rejection == mcl::ObservationRejection::NONE
+                                     ? dashboard::SensorHealth::Accepted
+                                     : dashboard::SensorHealth::Rejected;
+                readout.verdict = rejectionLabel(rejection);
+            }
+            // the ray from the sensor's mount, in the field frame
+            const float cosine = std::cos(pose.theta);
+            const float sine = std::sin(pose.theta);
+            const float direction = pose.theta + sensor.model.yaw;
+            readout.originX = pose.x + sensor.model.offsetY * cosine + sensor.model.offsetX * sine;
+            readout.originY = pose.y + sensor.model.offsetY * sine - sensor.model.offsetX * cosine;
+            readout.endX = readout.originX + readout.rangeInches * std::cos(direction);
+            readout.endY = readout.originY + readout.rangeInches * std::sin(direction);
+            readout.hasRay = true;
+        }
+        snapshot.sensors.push_back(readout);
+    }
+}
+
+dashboard::Snapshot gatherSnapshot(const AutonSelector& selector) {
+    dashboard::Snapshot snapshot;
+    const Pose pose = getLocalizationOutputPose(true); // the pose motions drive on
+    snapshot.x = pose.x;
+    snapshot.y = pose.y;
+    snapshot.heading = 90.0f - radToDeg(pose.theta);
+
+    const bool disabled = pros::competition::is_disabled();
+    snapshot.matchState =
+        disabled ? "DISABLED" : (pros::competition::is_autonomous() ? "AUTON" : "DRIVER");
+    if (pros::competition::is_field_control()) snapshot.connection = "FIELD";
+    else if (pros::competition::is_competition_switch()) snapshot.connection = "SWITCH";
+    const double battery = pros::battery::get_capacity();
+    snapshot.batteryPercent = std::isfinite(battery) ? static_cast<int>(std::lround(battery)) : -1;
+
+    if (localizationConfig) {
+        const LocalizationStatus status = getLocalizationStatus();
+        snapshot.localizationConfigured = true;
+        snapshot.estimator =
+            localizationConfig->estimator == LocalizationEstimator::KALMAN ? "KALMAN" : "MCL";
+        snapshot.mode = modeLabel(status.mode);
+        snapshot.state = stateLabel(status.state);
+        snapshot.tracking = status.state == LocalizationState::TRACKING;
+        if (status.state != LocalizationState::UNINITIALIZED) {
+            snapshot.positionSigma = std::sqrt(std::max(status.varianceX, status.varianceY));
+            snapshot.odometryOffset = status.odometryToLocalizedDistance;
+        }
+        snapshot.field = localizationConfig->field.segments;
+        addSensors(snapshot, *localizationConfig, status, pose);
+    }
+
+    snapshot.autonCount = selector.size();
+    snapshot.autonIndex = selector.selectedIndex();
+    if (const Auton* auton = selector.selected()) {
+        snapshot.autonName = auton->name;
+        snapshot.autonDescription = auton->description;
+    }
+    snapshot.autonLocked = selectionLocked();
+    snapshot.controllerSelecting = controllerSelecting();
+    return snapshot;
+}
+
+// ---------------------------------------------------------------------------
+// task
+// ---------------------------------------------------------------------------
+
+void dashboardLoop() {
+    AutonSelector& selector = *selectorPointer.load(std::memory_order_acquire);
+    std::size_t lastIndex = selector.selectedIndex();
+    std::uint32_t lastRenderMs = 0;
+    bool renderNow = true;
+    bool wasActive = false;
+    std::uint32_t wake = pros::millis();
+    while (true) {
+        const std::uint32_t nowMs = pros::millis();
+        if (active.load()) {
+            if (!wasActive) {
+                // ignore presses made while paused
+                lastPressCount = pros::screen::touch_status().press_count;
+                renderNow = true;
+            }
+            if (!localizationConfig || nowMs - lastConfigRefreshMs >= kConfigRefreshMs) {
+                localizationConfig = getLocalizationConfig();
+                lastConfigRefreshMs = nowMs;
+            }
+            pollTouch(selector);
+            pollController(selector);
+
+            // a change from any source: touch, controller, or selectAuton()
+            const std::size_t index = selector.selectedIndex();
+            if (index != lastIndex) {
+                lastIndex = index;
+                saveSelection(selector);
+                renderNow = true;
+            }
+
+            if (renderNow || nowMs - lastRenderMs >= dashboardConfig.refreshMs) {
+                view->render(*framebuffer, gatherSnapshot(selector));
+                pros::screen::copy_area(0, 0, dashboard::kScreenWidth - 1, dashboard::kScreenHeight - 1,
+                                        framebuffer->data(), dashboard::kScreenWidth);
+                lastRenderMs = nowMs;
+                renderNow = false;
+            }
+            updateControllerScreen(selector, nowMs);
+        }
+        wasActive = active.load();
+        pros::Task::delay_until(&wake, kInputPeriodMs);
+    }
+}
+
+} // namespace
+
+bool startDashboard(std::vector<Auton> autons, DashboardConfig config) {
+    if (selectorPointer.load() != nullptr) return false;
+    // intentionally leaked: these live for the lifetime of the program
+    AutonSelector* selector = new AutonSelector(std::move(autons));
+    dashboardConfig = config;
+    if (dashboardConfig.refreshMs < kInputPeriodMs) dashboardConfig.refreshMs = kInputPeriodMs;
+    if (dashboardConfig.rememberSelection) restoreSelection(*selector);
+    view = new dashboard::View({config.robotWidth, config.robotLength});
+    framebuffer = new dashboard::Framebuffer(dashboard::kScreenWidth, dashboard::kScreenHeight);
+    selectorPointer.store(selector, std::memory_order_release);
+    active.store(true);
+    // below the odometry and motion tasks, so drawing never delays control
+    dashboardTask = new pros::Task(dashboardLoop, TASK_PRIORITY_DEFAULT - 2,
+                                   TASK_STACK_DEPTH_DEFAULT, "odyssey dashboard");
+    return true;
+}
+
+bool runSelectedAuton() {
+    const AutonSelector* selector = selectorPointer.load(std::memory_order_acquire);
+    return selector != nullptr && selector->run();
+}
+
+std::size_t getSelectedAuton() {
+    const AutonSelector* selector = selectorPointer.load(std::memory_order_acquire);
+    return selector != nullptr ? selector->selectedIndex() : 0;
+}
+
+bool selectAuton(std::size_t index) {
+    AutonSelector* selector = selectorPointer.load(std::memory_order_acquire);
+    return selector != nullptr && selector->select(index);
+}
+
+void pauseDashboard() { active.store(false); }
+
+void resumeDashboard() {
+    if (selectorPointer.load() != nullptr) active.store(true);
+}
+
+} // namespace odyssey
