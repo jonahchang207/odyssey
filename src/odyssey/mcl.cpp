@@ -41,6 +41,18 @@ float wrapAngle(float angle) {
 
 float shortestAngleDifference(float target, float current) { return wrapAngle(target - current); }
 
+OdometryDelta deltaBetween(const Pose &previous, const Pose &current) {
+    // project the field displacement onto the starting forward (cos, sin) and
+    // rightward (sin, -cos) axes
+    const float deltaX = current.x - previous.x;
+    const float deltaY = current.y - previous.y;
+    return {
+        deltaX * std::cos(previous.theta) + deltaY * std::sin(previous.theta),
+        deltaX * std::sin(previous.theta) - deltaY * std::cos(previous.theta),
+        shortestAngleDifference(current.theta, previous.theta),
+    };
+}
+
 float expectedRange(const Pose &pose, const SensorModel &sensor, const FieldModel &field) {
     if (!sensor.enabled || !std::isfinite(pose.x) || !std::isfinite(pose.y) ||
         !std::isfinite(pose.theta)) {
@@ -214,11 +226,14 @@ void Filter::predict(const OdometryDelta &delta) {
         const float noisyForward = delta.forward + gaussian(translationSigma);
         const float noisyRightward = delta.rightward + gaussian(translationSigma);
         const float noisyTheta = delta.theta + gaussian(rotationSigma);
-        const float middleTheta = particle.pose.theta + noisyTheta / 2.0f;
-        particle.pose.x +=
-            noisyForward * std::cos(middleTheta) + noisyRightward * std::sin(middleTheta);
-        particle.pose.y +=
-            noisyForward * std::sin(middleTheta) - noisyRightward * std::cos(middleTheta);
+        // the delta is expressed in the robot frame at the start of the step,
+        // so compose it at the particle's starting heading. Rotating it to
+        // the mid-step heading would turn every step that drives and turns
+        // at once by an extra theta / 2
+        const float cosTheta = std::cos(particle.pose.theta);
+        const float sinTheta = std::sin(particle.pose.theta);
+        particle.pose.x += noisyForward * cosTheta + noisyRightward * sinTheta;
+        particle.pose.y += noisyForward * sinTheta - noisyRightward * cosTheta;
         particle.pose.theta = wrapAngle(particle.pose.theta + noisyTheta);
     }
 }

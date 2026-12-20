@@ -122,10 +122,24 @@ void testPredictionAndInitialization() {
     Config config = deterministicConfig(50);
     Filter filter(config, field, {});
     filter.initialize(Pose(1, 2, kPi / 2));
+    // facing +y: 4 forward is +y, 2 rightward is +x, applied at the start heading
     StepStatus status = filter.step({4, 2, kPi / 2}, {});
-    near(status.estimate.pose.x, -0.4142135f, 1.0e-4f, "particle motion x");
-    near(status.estimate.pose.y, 6.2426405f, 1.0e-4f, "particle motion y");
+    near(status.estimate.pose.x, 3, 1.0e-4f, "particle motion x");
+    near(status.estimate.pose.y, 6, 1.0e-4f, "particle motion y");
     near(std::fabs(status.estimate.pose.theta), kPi, 1.0e-4f, "particle motion heading wraps");
+
+    // driving and turning in one step: particles must land exactly on the
+    // next odometry pose, not be rotated by an extra half turn angle
+    const Pose before(-3, 5, 0.3f);
+    const Pose after(4.5f, 9.25f, 1.45f);
+    Filter arcFilter(config, field, {});
+    arcFilter.initialize(before);
+    status = arcFilter.step(deltaBetween(before, after), {});
+    near(status.estimate.pose.x, after.x, 1.0e-4f, "combined turn and drive x");
+    near(status.estimate.pose.y, after.y, 1.0e-4f, "combined turn and drive y");
+    near(status.estimate.pose.theta, after.theta, 1.0e-5f, "combined turn and drive heading");
+    const OdometryDelta wrapped = deltaBetween(Pose(0, 0, 3.0f), Pose(0, 0, -3.0f));
+    near(wrapped.theta, 2 * kPi - 6.0f, 1.0e-5f, "delta heading takes the short way");
 
     config.initialSigmaX = 2;
     config.initialSigmaY = 3;

@@ -54,12 +54,23 @@ struct Observation {
     int confidence = 0;
 };
 
-/** Robot-relative incremental motion from the existing odometry. */
+/**
+ * Robot-relative motion between two odometry poses: the displacement
+ * expressed in the robot frame at the START of the step, plus the heading
+ * change. Composing it at the starting heading reproduces the second pose
+ * exactly, however much the robot turned in between.
+ */
 struct OdometryDelta {
+    /** displacement along the starting forward axis, inches */
     float forward = 0;
+    /** displacement along the starting rightward axis, inches */
     float rightward = 0;
+    /** heading change, radians counterclockwise */
     float theta = 0;
 };
+
+/** The OdometryDelta that moves `previous` to `current` (math-frame poses). */
+OdometryDelta deltaBetween(const Pose &previous, const Pose &current);
 
 struct MotionNoise {
     /** translation sigma per inch translated */

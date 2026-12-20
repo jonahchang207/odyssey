@@ -27,15 +27,6 @@ bool parseFloat(const std::string &value, float &output) {
     return end != value.c_str() && *end == '\0' && std::isfinite(output);
 }
 
-odyssey::mcl::OdometryDelta deltaBetween(const odyssey::Pose &previous,
-                                         const odyssey::Pose &current) {
-    const float dx = current.x - previous.x;
-    const float dy = current.y - previous.y;
-    return {dx * std::cos(previous.theta) + dy * std::sin(previous.theta),
-            dx * std::sin(previous.theta) - dy * std::cos(previous.theta),
-            odyssey::mcl::shortestAngleDifference(current.theta, previous.theta)};
-}
-
 void usage(const char *program) {
     std::cerr << "usage: " << program
               << " TRACE.csv MIN_X MAX_X MIN_Y MAX_Y X:Y:YAW_DEG[:MIN:MAX:CONF] ...\n"
@@ -139,7 +130,7 @@ int main(int argc, char **argv) {
             continue;
 
         const odyssey::mcl::StepStatus status =
-            filter.step(deltaBetween(previous, odometry), observations);
+            filter.step(odyssey::mcl::deltaBetween(previous, odometry), observations);
         previous = odometry;
         std::cout << static_cast<std::uint32_t>(timestamp) << ',' << odometry.x << ',' << odometry.y
                   << ',' << compassHeading << ',' << status.estimate.pose.x << ','

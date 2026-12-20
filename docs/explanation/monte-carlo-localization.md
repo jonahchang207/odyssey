@@ -93,9 +93,11 @@ The ray starts at the transformed sensor origin, not the robot center.
 ## Algorithms
 
 Prediction transforms the raw odometry delta into robot-relative forward,
-rightward, and angular motion. Every particle applies that same local motion in
-its own heading frame. Four configurable terms increase translation noise with
-translation/rotation and angular noise with rotation/translation.
+rightward, and angular motion. The displacement is expressed in the robot frame
+at the *start* of the step, so every particle composes it at its own starting
+heading; that reproduces the odometry motion exactly even when the robot drove
+and turned during the same step. Four configurable terms increase translation
+noise with translation/rotation and angular noise with rotation/translation.
 
 Before weighting, a reading is rejected when its device is absent, the API
 returns an error/no-object sentinel, it is outside the configured range, its

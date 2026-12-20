@@ -85,16 +85,6 @@ Pose rawOutputPose(const Pose &rawPose) {
     return applyCorrection(rawPose, snapshot);
 }
 
-mcl::OdometryDelta calculateDelta(const Pose &previous, const Pose &current) {
-    const float deltaX = current.x - previous.x;
-    const float deltaY = current.y - previous.y;
-    return {
-        deltaX * std::cos(previous.theta) + deltaY * std::sin(previous.theta),
-        deltaX * std::sin(previous.theta) - deltaY * std::cos(previous.theta),
-        mcl::shortestAngleDifference(current.theta, previous.theta),
-    };
-}
-
 CorrectionRejection evaluateCorrection(const mcl::StepStatus &filterStatus,
                                        const mcl::OdometryDelta &delta, const Pose &rawPose,
                                        const Pose &localizedPose) {
@@ -166,7 +156,7 @@ void localizationUpdate() {
     }
 
     const OdometryState odometry = getOdometryState();
-    mcl::OdometryDelta delta = calculateDelta(previousOdometry.pose, odometry.pose);
+    mcl::OdometryDelta delta = mcl::deltaBetween(previousOdometry.pose, odometry.pose);
     CorrectionRejection forcedRejection = CorrectionRejection::NONE;
     if (odometry.resetGeneration != previousOdometry.resetGeneration) {
         initializeAtOdometry(odometry);
