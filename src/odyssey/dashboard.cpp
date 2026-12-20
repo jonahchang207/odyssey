@@ -16,6 +16,7 @@
 #include "pros/misc.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
+#include "selectionfile.hpp"
 
 // ----------------------------------------------------------------------------
 // The brain-screen dashboard: a low-priority task that gathers robot state
@@ -37,6 +38,7 @@ constexpr int kControllerLines = 2;
 constexpr std::int32_t kNoObjectDistance = 9999;
 constexpr float kMillimetersPerInch = 25.4f;
 constexpr const char* kSelectionFile = "/usd/odyssey_auton.txt";
+constexpr std::size_t kSelectionFileBytes = 1024;
 
 // written once by startDashboard before the task starts, then read-only
 std::atomic<AutonSelector*> selectorPointer {nullptr};
@@ -77,12 +79,15 @@ void restoreSelection(AutonSelector& selector) {
     if (!pros::usd::is_installed()) return;
     std::FILE* file = std::fopen(kSelectionFile, "r");
     if (file == nullptr) return;
-    char name[128] = {};
-    if (std::fgets(name, sizeof(name), file) != nullptr) {
-        name[std::strcspn(name, "\r\n")] = '\0';
-        selector.select(std::string(name));
-    }
+    // a name plus an index fits easily; anything longer isn't ours
+    char buffer[kSelectionFileBytes] = {};
+    const std::size_t length = std::fread(buffer, 1, sizeof(buffer) - 1, file);
     std::fclose(file);
+
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i < selector.size(); i++) names.push_back(selector.at(i).name);
+    const std::optional<std::size_t> index = selectionfile::resolve(std::string(buffer, length), names);
+    if (index) selector.select(*index);
 }
 
 void saveSelection(const AutonSelector& selector) {
@@ -90,8 +95,9 @@ void saveSelection(const AutonSelector& selector) {
     if (!dashboardConfig.rememberSelection || auton == nullptr || !pros::usd::is_installed()) return;
     std::FILE* file = std::fopen(kSelectionFile, "w");
     if (file == nullptr) return;
-    std::fputs(auton->name.c_str(), file);
-    std::fputc('\n', file);
+    // the index tells apart autons that share a name
+    const std::string contents = selectionfile::format(auton->name, selector.selectedIndex());
+    std::fputs(contents.c_str(), file);
     std::fclose(file);
 }
 

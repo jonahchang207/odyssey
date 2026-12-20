@@ -31,7 +31,13 @@ Selection rules:
   independently, so the dashboard never consumes `get_digital_new_press`
   events your own code relies on.
 - With `rememberSelection` and a micro SD card, the selection is saved to
-  `/usd/odyssey_auton.txt` on every change and restored by name at start.
+  `/usd/odyssey_auton.txt` on every change and restored at start. The file
+  holds the name on its first line and the index on its second. On restore the
+  saved index is used when the auton at that index still has the saved name, so
+  two autons can share a name (say, a red and a blue "Rush"). If the list has
+  changed and the index no longer matches, the first auton with that name is
+  selected, and a name that no longer exists leaves the default. Files from
+  before the index was added (name only) restore by name.
 
 ## `DashboardConfig`
 

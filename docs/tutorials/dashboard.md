@@ -55,8 +55,11 @@ description is optional.
 
 Either way the list wraps around from the last auton to the first. If a micro
 SD card is inserted, the selection is saved to `odyssey_auton.txt` and restored
-by name after a restart, so a brownout or program restart between matches
-doesn't silently switch your auton.
+after a restart, so a brownout or program restart between matches doesn't
+silently switch your auton. The position in the list is saved along with the
+name, so two autons with the same name (a red and a blue "Rush") restore
+correctly. If you reorder or rename autons, a saved selection falls back to the
+first auton with its name.
 
 ## Reading the screen
 
