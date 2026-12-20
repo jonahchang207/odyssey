@@ -32,3 +32,4 @@ tests/odometry_tests
 tests/mcl_benchmark
 tests/ekf_tests
 tests/autonselector_tests
+tests/dashboard_tests
