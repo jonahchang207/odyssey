@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "odyssey/ekf.hpp"
@@ -155,6 +156,12 @@ struct LocalizationStatus {
  * empty field, or for a particle filter with no particles.
  */
 bool configureLocalization(const LocalizationConfig &config);
+
+/**
+ * A copy of the active configuration (field map, sensor devices and mounts,
+ * gates), or nullopt before configureLocalization succeeds.
+ */
+std::optional<LocalizationConfig> getLocalizationConfig();
 
 /** Initialize at raw odometry and start the independent periodic task. */
 bool startLocalization();

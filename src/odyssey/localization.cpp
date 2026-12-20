@@ -397,6 +397,15 @@ bool configureLocalization(const LocalizationConfig &config) {
     return true;
 }
 
+std::optional<LocalizationConfig> getLocalizationConfig() {
+    if (!configured.load())
+        return std::nullopt;
+    serviceMutex.take(TIMEOUT_MAX);
+    LocalizationConfig copy = serviceConfig;
+    serviceMutex.give();
+    return copy;
+}
+
 bool startLocalization() {
     if (!configured.load() || running.load())
         return configured.load();

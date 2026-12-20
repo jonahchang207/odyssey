@@ -29,6 +29,8 @@ bool resetLocalization();
 void setLocalizationMode(LocalizationMode mode);
 LocalizationMode getLocalizationMode();
 
+std::optional<LocalizationConfig> getLocalizationConfig();
+
 Pose getOdometryPose(bool radians = false);
 Pose getLocalizedPose(bool radians = false);
 Pose getLocalizationOutputPose(bool radians = false);
@@ -43,6 +45,10 @@ pose. `stopLocalization` and
 work. `resetLocalization` re-initializes the filter around raw odometry with
 its configured starting uncertainty. `Chassis::setPose` calls it automatically, while the odometry reset
 generation also protects direct free-function resets.
+
+`getLocalizationConfig` returns a copy of the active configuration, or
+`std::nullopt` before `configureLocalization` succeeds; the
+[dashboard](dashboard.md) uses it to label, read, and draw each sensor.
 
 `getOdometryPose` is always raw. `getLocalizedPose` is the filter's estimate.
 `getLocalizationOutputPose` is what `Chassis::getPose` uses: raw in disabled and
