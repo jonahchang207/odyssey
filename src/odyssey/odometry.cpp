@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "odyssey/odometry.hpp"
+#include "odyssey/odommath.hpp"
 #include "odyssey/util.hpp"
 #include "pros/rtos.hpp"
 
@@ -21,6 +22,9 @@
 //     local translation, modeled as an arc chord
 //  4. rotate the local translation into the field frame at the average
 //     heading of the tick and accumulate
+//
+// The hardware-free math for steps 2-4 lives in odommath.cpp so it can be
+// tested on a computer (tests/odometry_tests.cpp).
 // ----------------------------------------------------------------------------
 
 namespace odyssey {
@@ -109,66 +113,43 @@ void update() {
             headingFound = true;
         }
     }
-    if (!headingFound && odomSensors.vertical1 && odomSensors.vertical2) {
-        const float offsetDiff =
-            odomSensors.vertical1->getOffset() - odomSensors.vertical2->getOffset();
-        if (offsetDiff != 0) {
-            deltaTheta = (deltaVertical1 - deltaVertical2) / offsetDiff;
-            headingFound = true;
-        }
+    const WheelDelta v1{deltaVertical1,
+                        odomSensors.vertical1 ? odomSensors.vertical1->getOffset() : 0};
+    const WheelDelta v2{deltaVertical2,
+                        odomSensors.vertical2 ? odomSensors.vertical2->getOffset() : 0};
+    const WheelDelta h1{deltaHorizontal1,
+                        odomSensors.horizontal1 ? odomSensors.horizontal1->getOffset() : 0};
+    const WheelDelta h2{deltaHorizontal2,
+                        odomSensors.horizontal2 ? odomSensors.horizontal2->getOffset() : 0};
+    if (!headingFound && odomSensors.vertical1 && odomSensors.vertical2 &&
+        v1.offset != v2.offset) {
+        deltaTheta = verticalPairHeading(v1, v2);
+        headingFound = true;
     }
-    if (!headingFound && odomSensors.horizontal1 && odomSensors.horizontal2) {
-        const float offsetDiff =
-            odomSensors.horizontal1->getOffset() - odomSensors.horizontal2->getOffset();
-        if (offsetDiff != 0) {
-            deltaTheta = (deltaHorizontal2 - deltaHorizontal1) / offsetDiff;
-            headingFound = true;
-        }
+    if (!headingFound && odomSensors.horizontal1 && odomSensors.horizontal2 &&
+        h1.offset != h2.offset) {
+        deltaTheta = horizontalPairHeading(h1, h2);
+        headingFound = true;
     }
     // if no heading source exists at all, deltaTheta stays 0 and tracking is
     // translation-only
 
     // 3. local translation arcs. A wheel's reading includes the distance it
-    // swept while the robot rotated, so subtract the rotation component:
-    //   forward arc  = deltaVertical   - offset * deltaTheta
-    //   rightward arc = deltaHorizontal + offset * deltaTheta
+    // swept while the robot rotated, so remove the rotation component
     std::vector<float> forwardEstimates;
-    if (odomSensors.vertical1)
-        forwardEstimates.push_back(deltaVertical1 -
-                                   odomSensors.vertical1->getOffset() * deltaTheta);
-    if (odomSensors.vertical2)
-        forwardEstimates.push_back(deltaVertical2 -
-                                   odomSensors.vertical2->getOffset() * deltaTheta);
+    if (odomSensors.vertical1) forwardEstimates.push_back(verticalArc(v1, deltaTheta));
+    if (odomSensors.vertical2) forwardEstimates.push_back(verticalArc(v2, deltaTheta));
     const float forwardArc = avg(forwardEstimates);
 
     std::vector<float> rightwardEstimates;
-    if (odomSensors.horizontal1)
-        rightwardEstimates.push_back(deltaHorizontal1 +
-                                     odomSensors.horizontal1->getOffset() * deltaTheta);
-    if (odomSensors.horizontal2)
-        rightwardEstimates.push_back(deltaHorizontal2 +
-                                     odomSensors.horizontal2->getOffset() * deltaTheta);
+    if (odomSensors.horizontal1) rightwardEstimates.push_back(horizontalArc(h1, deltaTheta));
+    if (odomSensors.horizontal2) rightwardEstimates.push_back(horizontalArc(h2, deltaTheta));
     const float rightwardArc = avg(rightwardEstimates);
 
-    // convert the arcs to straight-line chords
-    float localY; // forward
-    float localX; // rightward
-    if (deltaTheta == 0) {
-        localY = forwardArc;
-        localX = rightwardArc;
-    } else {
-        const float chordFactor = 2.0f * std::sin(deltaTheta / 2.0f);
-        localY = chordFactor * (forwardArc / deltaTheta);
-        localX = chordFactor * (rightwardArc / deltaTheta);
-    }
-
-    // 4. rotate the local chord into the field frame at the tick's average
-    // heading and accumulate
+    // 4. convert the arcs to a chord, rotate it into the field frame at the
+    // tick's average heading, and accumulate
     poseMutex.take(TIMEOUT_MAX);
-    const float avgTheta = odomPose.theta + deltaTheta / 2.0f;
-    odomPose.x += localY * std::cos(avgTheta) + localX * std::sin(avgTheta);
-    odomPose.y += localY * std::sin(avgTheta) - localX * std::cos(avgTheta);
-    odomPose.theta += deltaTheta;
+    odomPose = integrateArc(odomPose, forwardArc, rightwardArc, deltaTheta);
     poseMutex.give();
 }
 
