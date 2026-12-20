@@ -11,9 +11,11 @@ small, explicitly justified correction.
 Odyssey is an odometry and motion-control template for VEX V5 robots running
 PROS. It tracks `(x, y, heading)` and provides PID turns/drives, swing turns,
 boomerang `moveToPose`, pure-pursuit paths, asynchronous motion management, and
-driver-control helpers. An optional Monte Carlo localization (MCL) layer uses
-V5 Distance Sensors in shadow or correction mode, while raw odometry remains
-the safe default. The target audience is VEX teams: students and mentors who
+driver-control helpers. An optional localization layer fuses odometry with V5
+Distance Sensors through an extended Kalman filter (recommended) or a Monte
+Carlo particle filter, in shadow or correction mode, while raw odometry
+remains the safe default. A built-in brain-screen dashboard shows a field map,
+the pose, distance sensors, and an auton selector. The target audience is VEX teams: students and mentors who
 need to install the template, configure sensors, get a first autonomous
 running, then tune and understand the system.
 
@@ -24,16 +26,22 @@ running, then tune and understand the system.
 | `docs/` | MkDocs source for GitHub Pages |
 | `docs/index.md` | Current landing page |
 | `docs/getting-started/` | Installation, hardware, configuration, coordinates, first autonomous |
-| `docs/tutorials/` | PID tuning, driver control, pure pursuit, team workflow/CLI |
-| `docs/explanation/` | Odometry math and MCL architecture/validation |
-| `docs/api/` | Chassis, odometry, localization, helper API reference |
+| `docs/tutorials/` | PID tuning, driver control, pure pursuit, brain screen & autons, team workflow/CLI |
+| `docs/explanation/` | Odometry math, MCL, and Kalman filter architecture/validation |
+| `docs/api/` | Chassis, odometry, localization, dashboard & autons, helper API reference |
+| `docs/assets/*.svg` | Coordinate, tracking-wheel, and system-overview diagrams |
+| `docs/assets/dashboard.png` | Pixel-exact dashboard render from `make -C tests preview` (2x, nearest neighbor) |
+| `docs/stylesheets/material-2026.css` | Custom Material styling (`.odyssey-diagram`, `.odyssey-screen`, next-step cards) |
+| `docs/overrides/main.html` | Theme override used by the dev preview banner |
 | `docs/assets/odyssey-mark.svg` | Material-style route and waypoint mark |
 | `docs/assets/odyssey-wordmark.svg` | Indigo/cyan Odyssey wordmark |
 | `mkdocs.yml` | MkDocs Material theme, palette, extensions, navigation |
 | `.github/workflows/docs.yml` | Publishes stable and developer-preview docs from `main` and `dev` |
+| `.github/workflows/build-template.yml` | Builds the PROS template; on a release, attaches the zip and rewrites the depot |
 | `include/odyssey/` | Public C++ headers; source of API truth |
 | `src/odyssey/` | C++ implementation |
-| `src/main.cpp` | Example robot configuration referenced by docs |
+| `src/main.cpp` | Example robot configuration referenced by docs (dashboard, autons, Kalman filter) |
+| `tests/` | Host tests (`make -C tests test`) and the dashboard preview (`make -C tests preview`) |
 | `presentation/index.html` | Separate offline AP CS A slideshow/simulator; not deployed by MkDocs |
 | `presentation/speaker-notes.md` | Notes for the separate slideshow |
 
@@ -48,14 +56,15 @@ MathJax. Navigation is:
 
 1. Home
 2. Getting Started: Installation → Hardware Setup → Configuration → The Coordinate System → Your First Autonomous
-3. Tutorials: Tuning the PIDs → Driver Control → Pure Pursuit Paths → Team Workflow & CLI
-4. How It Works: The Odometry Math → Monte Carlo Localization
-5. API Reference: Chassis → Odometry → Localization → Helpers
+3. Tutorials: Tuning the PIDs → Driver Control → Pure Pursuit Paths → Brain Screen & Autons → Team Workflow & CLI
+4. How It Works: The Odometry Math → Monte Carlo Localization → Kalman Filter Localization
+5. API Reference: Chassis → Odometry → Localization → Dashboard & Autons → Helpers
 
-There is no custom CSS, no custom JS besides MathJax, no generated API docs,
-and no site screenshots or diagrams referenced by the pages. The landing page
-has a code example, a Material grid-card feature list, a five-step starting
-path, and credits.
+Custom styling lives in `docs/stylesheets/material-2026.css`; there is no
+custom JS besides MathJax and no generated API docs. Pages reference SVG
+diagrams in `docs/assets/` and one screenshot, `dashboard.png`, rendered by the
+library's own drawing code. The landing page has a code example, a Material
+grid-card feature list, a starting path, and credits.
 
 ## Brand and visual direction
 
@@ -87,10 +96,22 @@ focused on navigation, robotics, coordinates, and movement.
   `waitUntilDone()` waits for completion.
 - Pure pursuit accepts `std::vector<Waypoint>` or a micro-SD file in
   path.jerryio format: `x, y, speed` per line, ending with `endData`.
-- MCL is optional. `getOdometryPose()` is always raw; the selected chassis
-  pose is corrected only in correction mode after confidence gates.
-  The full behavior is in `docs/explanation/monte-carlo-localization.md` and
-  `docs/api/localization.md`.
+- Localization is optional. `LocalizationEstimator::KALMAN` (recommended) or
+  `MONTE_CARLO` (the default, for compatibility) fuse odometry with distance
+  sensors. `getOdometryPose()` is always raw; the chassis pose is corrected
+  only in correction mode after confidence gates, and an accepted correction is
+  held (not expired) until the next one or a pose reset. The map assumes field
+  coordinates with `(0, 0)` at the field center. See
+  `docs/explanation/kalman-filter.md`, `docs/explanation/monte-carlo-localization.md`,
+  and `docs/api/localization.md`.
+- Tracking-wheel offsets are calibrated with a 180 degree half turn (the shift
+  is twice the offset error), never with full spins, and encoder directions are
+  checked first by pushing the robot. See `docs/tutorials/tuning.md`.
+- `odyssey::startDashboard(autons)` owns the brain screen (no LLEMU/LVGL with
+  it), is called first in `initialize()`, and `autonomous()` calls
+  `odyssey::runSelectedAuton()`. Controller left/right arrows pick autons only
+  while connected to a field or competition switch and disabled. See
+  `docs/tutorials/dashboard.md` and `docs/api/dashboard.md`.
 - Configuration examples and API signatures should be checked against
   `include/odyssey/*.hpp` and `src/main.cpp`, not invented from memory.
 
@@ -169,12 +190,12 @@ Before handing off a Pages change:
    mobile widths. Check code wrapping, tables, nav behavior, contrast, and
    image alt text.
 4. Confirm the docs examples still match `src/main.cpp` and public headers.
-5. Confirm the deploy workflow still triggers only from `main` and that the
-   site URL remains `https://jonahchang207.github.io/odyssey/`.
+5. Confirm the deploy workflow still triggers from `main` (stable, at
+   `https://jonahchang207.github.io/odyssey/`) and `dev` (preview, at
+   `/odyssey/dev/`).
 
-At the time this context was written, the local Python environment did not have
-MkDocs installed, so strict build verification was not run locally. CI or a
-Python environment with `mkdocs-material` installed is required.
+If MkDocs is not installed locally, create a virtual environment and
+`pip install mkdocs-material`; CI installs the same package.
 
 ## Suggested prompt for the next model
 
