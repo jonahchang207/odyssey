@@ -27,7 +27,9 @@ enum class SensorHealth {
     /** the sensor sees nothing in range */
     NoObject,
     /** the sensor can't be read */
-    Offline
+    Offline,
+    /** localization isn't running, so the sensor isn't being read (shown as "--") */
+    Idle
 };
 
 struct SensorReadout {

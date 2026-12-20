@@ -8,11 +8,10 @@
 
 #include "dashboardview.hpp"
 #include "framebuffer.hpp"
+#include "localizationinternal.hpp"
 #include "odyssey/dashboard.hpp"
 #include "odyssey/localization.hpp"
 #include "odyssey/util.hpp"
-#include "pros/distance.hpp"
-#include "pros/error.h"
 #include "pros/misc.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
@@ -35,8 +34,6 @@ constexpr std::uint32_t kConfigRefreshMs = 1000;
 constexpr std::uint32_t kControllerWriteGapMs = 100;
 constexpr std::size_t kControllerColumns = 15;
 constexpr int kControllerLines = 2;
-constexpr std::int32_t kNoObjectDistance = 9999;
-constexpr float kMillimetersPerInch = 25.4f;
 constexpr const char* kSelectionFile = "/usd/odyssey_auton.txt";
 constexpr std::size_t kSelectionFileBytes = 1024;
 
@@ -228,6 +225,10 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
     std::vector<std::string> labels;
     for (const DistanceSensorConfig& sensor : config.distanceSensors)
         labels.push_back(directionLabel(sensor.model.yaw));
+    // read through the localization service: it only touches the sensors while
+    // it runs, so the devices may be gone once it has been stopped
+    std::vector<DistanceReading> readings;
+    const bool live = readLocalizationDistances(readings);
     const bool judged = status.state != LocalizationState::UNINITIALIZED &&
                         status.mode != LocalizationMode::DISABLED;
 
@@ -241,13 +242,14 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
             readout.label += " " + std::to_string(ordinal);
         }
 
-        const std::int32_t raw = sensor.device != nullptr ? sensor.device->get() : PROS_ERR;
-        if (raw == PROS_ERR) {
+        if (!live || i >= readings.size()) {
+            readout.health = dashboard::SensorHealth::Idle; // not read, so nothing to report
+        } else if (readings[i].state == DistanceReading::State::Offline) {
             readout.health = dashboard::SensorHealth::Offline;
-        } else if (raw == kNoObjectDistance || raw < 0) {
+        } else if (readings[i].state == DistanceReading::State::NoObject) {
             readout.health = dashboard::SensorHealth::NoObject;
         } else {
-            readout.rangeInches = raw / kMillimetersPerInch;
+            readout.rangeInches = readings[i].inches;
             readout.health = dashboard::SensorHealth::Raw;
             if (judged && i < status.sensors.size()) {
                 const mcl::ObservationRejection rejection = status.sensors[i].rejection;

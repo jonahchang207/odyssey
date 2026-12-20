@@ -143,6 +143,20 @@ Snapshot bareRobot() {
     return snapshot;
 }
 
+/** localization stopped: the sensors aren't read, so no readings or verdicts */
+Snapshot localizationStopped() {
+    Snapshot snapshot = disabledOnField();
+    snapshot.state = "IDLE";
+    snapshot.tracking = false;
+    snapshot.positionSigma = -1;
+    snapshot.odometryOffset = -1;
+    snapshot.sensors = sensorsAt(snapshot.x, snapshot.y, snapshot.heading,
+                                 {SensorHealth::Idle, SensorHealth::Idle, SensorHealth::Idle,
+                                  SensorHealth::Idle});
+    for (SensorReadout& sensor : snapshot.sensors) sensor.hasRay = false;
+    return snapshot;
+}
+
 Snapshot stressed() {
     Snapshot snapshot = disabledOnField();
     snapshot.matchState = "DISABLED";
@@ -173,6 +187,7 @@ int main(int argc, char** argv) {
         {"disabled", disabledOnField()},
         {"autonomous", autonomousRunning()},
         {"bare", bareRobot()},
+        {"stopped", localizationStopped()},
         {"stressed", stressed()},
     };
     const View view;

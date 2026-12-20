@@ -56,6 +56,12 @@ The dashboard reads the localization configuration (map, sensor devices,
 mounts) through `getLocalizationConfig()` and picks up a configuration made
 after it starts within a second. It runs at `TASK_PRIORITY_DEFAULT - 2`.
 
+The dashboard reads the distance sensors only through the running localization
+service, never through the `pros::Distance` pointers in the configuration. While
+localization isn't running (not started, or after `stopLocalization()`) it shows
+`IDLE` and `--` for every sensor, and once `stopLocalization()` returns it
+never touches the devices, so you may destroy them.
+
 ## `Auton`
 
 ```cpp

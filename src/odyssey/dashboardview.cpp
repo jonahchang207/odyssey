@@ -336,6 +336,7 @@ void View::drawLocalization(Framebuffer& buffer, const Snapshot& snapshot) const
                 verdict = "OFFLINE";
                 verdictColor = kWarning;
                 break;
+            case SensorHealth::Idle: rangeColor = kDim; break;
         }
         rightText(buffer, kPanelX + 125, rowY, kFontSmall, rangeColor, range);
         buffer.drawText(kPanelX + 138, rowY, kFontSmall, verdictColor, fitText(verdict, kFontSmall, 90));

@@ -6,6 +6,7 @@
 #include <limits>
 #include <utility>
 
+#include "localizationinternal.hpp"
 #include "odyssey/odometry.hpp"
 #include "odyssey/util.hpp"
 #include "pros/error.h"
@@ -259,8 +260,9 @@ void localizationUpdate() {
         if (configuredSensor.device != nullptr && configuredSensor.model.enabled) {
             rawRange = configuredSensor.device->get();
             rawConfidence = configuredSensor.device->get_confidence();
-            if (rawRange != PROS_ERR && rawRange != kNoObjectDistance && rawRange >= 0)
-                rangeInches = rawRange / kMillimetersPerInch;
+            const DistanceReading reading = interpretDistance(rawRange);
+            if (reading.state == DistanceReading::State::Valid)
+                rangeInches = reading.inches;
         }
         observationBuffer[index] = {index, rangeInches, rawConfidence};
         if (serviceConfig.telemetryEnabled)
@@ -453,6 +455,33 @@ void stopLocalization() {
     latestStatus.correctionRejection = CorrectionRejection::DISABLED;
     statusMutex.give();
     serviceMutex.give();
+}
+
+DistanceReading interpretDistance(std::int32_t rawMillimeters) {
+    DistanceReading reading;
+    if (rawMillimeters == PROS_ERR) {
+        reading.state = DistanceReading::State::Offline;
+    } else if (rawMillimeters == kNoObjectDistance || rawMillimeters < 0) {
+        reading.state = DistanceReading::State::NoObject;
+    } else {
+        reading.state = DistanceReading::State::Valid;
+        reading.inches = rawMillimeters / kMillimetersPerInch;
+    }
+    return reading;
+}
+
+bool readLocalizationDistances(std::vector<DistanceReading>& readings) {
+    readings.clear();
+    serviceMutex.take(TIMEOUT_MAX);
+    if (!running.load()) {
+        serviceMutex.give();
+        return false;
+    }
+    for (const DistanceSensorConfig &sensor : serviceConfig.distanceSensors)
+        readings.push_back(sensor.device != nullptr ? interpretDistance(sensor.device->get())
+                                                    : DistanceReading());
+    serviceMutex.give();
+    return true;
 }
 
 bool resetLocalization() {

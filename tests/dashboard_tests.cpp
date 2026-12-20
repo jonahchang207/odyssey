@@ -242,6 +242,26 @@ Spread accentAroundCenter(const Framebuffer &buffer) {
     return spread;
 }
 
+void testIdleSensors() {
+    // a stopped localization service isn't reading its sensors: the rows must
+    // not claim they are unplugged
+    const View view;
+    Framebuffer buffer(kScreenWidth, kScreenHeight);
+    Snapshot snapshot;
+    snapshot.localizationConfigured = true;
+    snapshot.state = "IDLE";
+    SensorReadout sensor;
+    sensor.label = "FRONT";
+    sensor.health = SensorHealth::Offline;
+    snapshot.sensors = {sensor};
+    view.render(buffer, snapshot);
+    check(countColor(buffer, 0xFF5252) > 0, "an offline sensor is drawn in the warning color");
+
+    snapshot.sensors[0].health = SensorHealth::Idle;
+    view.render(buffer, snapshot);
+    check(countColor(buffer, 0xFF5252) == 0, "an idle sensor is not drawn as a warning");
+}
+
 void testHitTargets() {
     const View view;
     check(view.hitTest(250, 200) == TouchTarget::Previous, "left auton button");
@@ -383,6 +403,7 @@ int main() {
     testLines();
     testCircleAndPolygon();
     testText();
+    testIdleSensors();
     testHitTargets();
     testRobotHeading();
     testOffField();
