@@ -15,4 +15,5 @@
 #include "odyssey/mcl.hpp"
 #include "odyssey/ekf.hpp"
 #include "odyssey/localization.hpp"
+#include "odyssey/autonselector.hpp"
 #include "odyssey/chassis.hpp"

@@ -97,4 +97,5 @@ nav:
       - Chassis: api/chassis.md
       - Odometry: api/odometry.md
       - Localization: api/localization.md
+      - Dashboard & Autons: api/dashboard.md
       - Helpers: api/helpers.md
