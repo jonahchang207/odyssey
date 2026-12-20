@@ -255,10 +255,12 @@ void View::drawHeader(Framebuffer& buffer, const Snapshot& snapshot) const {
     if (!snapshot.connection.empty())
         buffer.drawText(kPanelX + stateWidth + 8, y, kFontSmall, kMuted, snapshot.connection);
 
-    // battery: percentage at the right edge, a small gauge before it
+    // battery: percentage at the right edge, a small gauge before it.
+    // Negative means the reading failed
+    const bool known = snapshot.batteryPercent >= 0;
     const int percent = std::clamp(snapshot.batteryPercent, 0, 100);
-    const std::string label = std::to_string(percent) + "%";
-    const std::uint32_t color = percent < 25 ? kWarning : kWhite;
+    const std::string label = known ? std::to_string(percent) + "%" : "--";
+    const std::uint32_t color = !known ? kMuted : percent < 25 ? kWarning : kWhite;
     rightText(buffer, kPanelRight, y, kFontSmall, color, label);
     const int gaugeRight = kPanelRight - Framebuffer::textWidth(kFontSmall, label) - 6;
     const int gaugeX = gaugeRight - 21;

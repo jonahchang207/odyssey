@@ -6,9 +6,12 @@
 //       src/odyssey/dashboardfonts.cpp src/odyssey/mcl.cpp src/odyssey/pose.cpp \
 //       -o dashboard_preview
 //   ./dashboard_preview out/        # writes out/<scenario>.bmp
+//   ./dashboard_preview out/ 2      # the same, scaled 2x (nearest neighbor)
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -19,11 +22,11 @@ namespace {
 using namespace odyssey;
 using namespace odyssey::dashboard;
 
-bool writeBmp(const Framebuffer& buffer, const std::string& path) {
+bool writeBmp(const Framebuffer& buffer, const std::string& path, int scale) {
     FILE* file = std::fopen(path.c_str(), "wb");
     if (file == nullptr) return false;
-    const int width = buffer.width();
-    const int height = buffer.height();
+    const int width = buffer.width() * scale;
+    const int height = buffer.height() * scale;
     const int rowBytes = (width * 3 + 3) & ~3;
     unsigned char header[54] = {'B', 'M'};
     const auto put = [&](int offset, int value) {
@@ -41,7 +44,7 @@ bool writeBmp(const Framebuffer& buffer, const std::string& path) {
     std::vector<unsigned char> row(rowBytes, 0);
     for (int y = height - 1; y >= 0; y--) { // BMP rows run bottom-up
         for (int x = 0; x < width; x++) {
-            const std::uint32_t pixel = buffer.pixel(x, y);
+            const std::uint32_t pixel = buffer.pixel(x / scale, y / scale);
             row[x * 3] = pixel & 0xFF;
             row[x * 3 + 1] = (pixel >> 8) & 0xFF;
             row[x * 3 + 2] = (pixel >> 16) & 0xFF;
@@ -77,6 +80,10 @@ std::vector<SensorReadout> sensorsAt(float x, float y, float heading,
         if (health[i] == SensorHealth::Rejected) readout.rangeInches *= 0.55f; // something in the way
         readout.hasRay = health[i] == SensorHealth::Accepted || health[i] == SensorHealth::Rejected ||
                          health[i] == SensorHealth::Raw;
+        if (readout.hasRay && readout.rangeInches > model.maximumRange) {
+            readout.health = SensorHealth::NoObject; // beyond what a V5 sensor can see
+            readout.hasRay = false;
+        }
         readout.endX = readout.originX + readout.rangeInches * std::cos(pose.theta + model.yaw);
         readout.endY = readout.originY + readout.rangeInches * std::sin(pose.theta + model.yaw);
         readouts.push_back(readout);
@@ -101,7 +108,7 @@ Snapshot disabledOnField() {
     snapshot.odometryOffset = 1.2f;
     snapshot.sensors = sensorsAt(snapshot.x, snapshot.y, snapshot.heading,
                                  {SensorHealth::Accepted, SensorHealth::Accepted,
-                                  SensorHealth::Rejected, SensorHealth::NoObject});
+                                  SensorHealth::Rejected, SensorHealth::Accepted});
     snapshot.autonCount = 5;
     snapshot.autonIndex = 1;
     snapshot.autonName = "Right Rush";
@@ -161,6 +168,7 @@ Snapshot stressed() {
 
 int main(int argc, char** argv) {
     const std::string directory = argc > 1 ? std::string(argv[1]) + "/" : "";
+    const int scale = argc > 2 ? std::max(1, std::atoi(argv[2])) : 1;
     const std::pair<const char*, Snapshot> scenarios[] = {
         {"disabled", disabledOnField()},
         {"autonomous", autonomousRunning()},
@@ -172,7 +180,7 @@ int main(int argc, char** argv) {
     for (const auto& [name, snapshot] : scenarios) {
         view.render(buffer, snapshot);
         const std::string path = directory + name + ".bmp";
-        if (!writeBmp(buffer, path)) {
+        if (!writeBmp(buffer, path, scale)) {
             std::fprintf(stderr, "could not write %s\n", path.c_str());
             return 1;
         }

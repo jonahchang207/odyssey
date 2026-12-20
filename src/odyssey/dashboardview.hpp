@@ -56,6 +56,7 @@ struct Snapshot {
         std::string matchState = "DRIVER";
         /** "FIELD", "SWITCH", or empty when not connected */
         std::string connection;
+        /** 0-100, or negative when unknown */
         int batteryPercent = 100;
 
         bool localizationConfigured = false;

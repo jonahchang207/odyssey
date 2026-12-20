@@ -1,6 +1,54 @@
 # Dashboard & Auton Selector
 
-Include `odyssey/api.hpp`.
+Include `odyssey/api.hpp`. For a walkthrough with a screenshot, see
+[Brain Screen & Auton Selector](../tutorials/dashboard.md).
+
+## Dashboard functions
+
+```cpp
+bool startDashboard(std::vector<Auton> autons = {}, DashboardConfig config = {});
+bool runSelectedAuton();
+std::size_t getSelectedAuton();
+bool selectAuton(std::size_t index);
+void pauseDashboard();
+void resumeDashboard();
+```
+
+| Function | Behavior |
+| --- | --- |
+| `startDashboard` | Starts the screen task and the selector. Call first in `initialize()`. Returns `false` (and changes nothing) if already running |
+| `runSelectedAuton` | Runs the selected routine on the calling task; call from `autonomous()`. `false` if the dashboard isn't started, there are no autons, or the routine is empty |
+| `getSelectedAuton` | Index of the selection (0 before start or with no autons) |
+| `selectAuton` | Selects by index, exactly as a tap would (the screen, controller, and SD card follow). `false` if not running or out of range |
+| `pauseDashboard` / `resumeDashboard` | Stop and restart drawing and input; the selection is kept |
+
+Selection rules:
+
+- Brain screen taps change the auton any time except during autonomous under
+  competition control.
+- The master controller's left/right arrows change it only while connected to
+  a field or competition switch and disabled. Presses are edge-detected
+  independently, so the dashboard never consumes `get_digital_new_press`
+  events your own code relies on.
+- With `rememberSelection` and a micro SD card, the selection is saved to
+  `/usd/odyssey_auton.txt` on every change and restored by name at start.
+
+## `DashboardConfig`
+
+```cpp
+struct DashboardConfig {
+    float robotWidth = 15;             // footprint on the field map, inches
+    float robotLength = 15;
+    bool controllerSelection = true;   // controller arrows while field-disabled
+    bool controllerDisplay = true;     // show the selection on the controller
+    bool rememberSelection = true;     // save/restore via the micro SD card
+    std::uint32_t refreshMs = 100;     // redraw period (input is read every 20 ms)
+};
+```
+
+The dashboard reads the localization configuration (map, sensor devices,
+mounts) through `getLocalizationConfig()` and picks up a configuration made
+after it starts within a second. It runs at `TASK_PRIORITY_DEFAULT - 2`.
 
 ## `Auton`
 

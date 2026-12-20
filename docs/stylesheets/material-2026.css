@@ -381,6 +381,12 @@ body {
   margin: 0;
 }
 
+/* a pixel-for-pixel brain screen capture: keep its pixels crisp when scaled */
+.odyssey-diagram.odyssey-screen {
+  background: #000;
+  image-rendering: pixelated;
+}
+
 .odyssey-diagram {
   background: var(--odyssey-surface);
   border: 1px solid var(--odyssey-outline);

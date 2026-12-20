@@ -16,4 +16,5 @@
 #include "odyssey/ekf.hpp"
 #include "odyssey/localization.hpp"
 #include "odyssey/autonselector.hpp"
+#include "odyssey/dashboard.hpp"
 #include "odyssey/chassis.hpp"

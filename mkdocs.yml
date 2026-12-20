@@ -88,6 +88,7 @@ nav:
       - Tuning the PIDs: tutorials/tuning.md
       - Driver Control: tutorials/driver-control.md
       - Pure Pursuit Paths: tutorials/pure-pursuit.md
+      - Brain Screen & Autons: tutorials/dashboard.md
       - Team Workflow & CLI: tutorials/workflow.md
   - How It Works:
       - The Odometry Math: explanation/odometry-math.md

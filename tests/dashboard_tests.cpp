@@ -239,6 +239,28 @@ void testFormatting() {
     check(wrapHeading(720.4f) > 0.39f && wrapHeading(720.4f) < 0.41f, "multiple turns wrap");
 }
 
+void testBattery() {
+    const View view;
+    Framebuffer buffer(kScreenWidth, kScreenHeight);
+    Snapshot snapshot;
+    const auto gaugeFill = [&] {
+        int lit = 0;
+        for (int x = 400; x < 450; x++) lit += buffer.pixel(x, 12) != 0;
+        return lit;
+    };
+    snapshot.batteryPercent = 100;
+    view.render(buffer, snapshot);
+    const int full = gaugeFill();
+    snapshot.batteryPercent = 50;
+    view.render(buffer, snapshot);
+    const int half = gaugeFill();
+    snapshot.batteryPercent = -1;
+    view.render(buffer, snapshot);
+    const int unknown = gaugeFill();
+    check(full > half && half > unknown, "battery gauge fills with charge and is empty when unknown");
+    check(buffer.pixel(469, 12) != 0xFF5252, "unknown battery is not shown as a low-battery warning");
+}
+
 void testCustomField() {
     // a 72 x 144 in half field: the map scales to its longer side
     const View view;
@@ -266,6 +288,7 @@ int main() {
     testOffField();
     testHostileInputs();
     testFormatting();
+    testBattery();
     testCustomField();
 
     if (failures != 0) {
