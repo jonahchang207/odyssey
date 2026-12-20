@@ -1,9 +1,11 @@
 # The Odometry Math
 
-This page derives the tracking algorithm in `src/odyssey/odometry.cpp`. It is
-the arc-based method described in 5225A's *Introduction to Position
-Tracking*, adapted to Odyssey's conventions. You don't need this to use the
-library — it's here so you can verify, debug, and extend it.
+This page derives the tracking algorithm in `src/odyssey/odometry.cpp`, whose
+hardware-free math lives in `src/odyssey/odommath.cpp`. It is the arc-based
+method described in 5225A's *Introduction to Position Tracking*, adapted to
+Odyssey's conventions. You don't need this to use the library — it's here so
+you can verify, debug, and extend it. `tests/odometry_tests.cpp` checks every
+formula below against a simulated robot (`make -C tests test`).
 
 For the user-facing picture first, see
 [The Coordinate System](../getting-started/coordinates.md).
@@ -76,7 +78,9 @@ $$\Delta y_{local} = 2\sin\!\left(\tfrac{\Delta\theta}{2}\right)\frac{\Delta V -
 \Delta x_{local} = 2\sin\!\left(\tfrac{\Delta\theta}{2}\right)\frac{\Delta H + s_H \Delta\theta}{\Delta\theta}$$
 
 When $\Delta\theta = 0$ both reduce to the raw deltas (the limit of the
-formula), which the code special-cases to avoid dividing by zero.
+formula). The code uses the raw deltas whenever $|\Delta\theta| < 10^{-6}$,
+where the chord factor rounds to exactly 1 anyway, to avoid dividing by
+nearly zero.
 
 ## Step 5 — rotating into the field frame
 
@@ -101,11 +105,26 @@ That's the whole algorithm — about 60 lines of real code.
   distance. This is why the IMU (or careful two-wheel heading) matters most.
 - **No horizontal wheel = blind to sideways motion.** $\Delta x_{local}$ is
   simply 0, so bumps and drift accumulate silently.
-- **Offsets only matter while rotating.** If your pose drifts when spinning
-  in place, the offsets are wrong; if it drifts while driving straight, the
-  wheel diameter or mounting alignment is wrong. This separation is what
-  makes the [calibration procedure](../tutorials/tuning.md#verifying-odometry-accuracy)
+- **Offsets only matter while rotating.** An offset error $e$ adds
+  $e\,\Delta\theta$ to the wheel's arc every tick, in the robot's rotating
+  frame, so while spinning in place the pose traces a circle of radius $|e|$.
+  The circle closes after each full turn and is widest after a half turn,
+  where the pose has moved $2e$. That is why offsets are calibrated with a
+  half turn, never with full spins. If the pose drifts while driving
+  straight instead, the wheel diameter or mounting alignment is wrong. This
+  separation is what makes the
+  [calibration procedure](../tutorials/tuning.md#verifying-odometry-accuracy)
   work.
+- **A reversed horizontal wheel can hide behind a flipped offset.** Reversing
+  the wheel negates both its real-sideways term and its rotation term;
+  flipping the offset sign negates the rotation term back. The pair is
+  invisible in spins and straight drives but tracks every real sideways slide
+  backwards. Check wheel direction by pushing the robot, before touching
+  offsets.
+- **Sensor dropouts are skipped, not differenced.** A tracking wheel or IMU
+  that can't be read (`PROS_ERR`) is left out of that tick, and its first
+  good reading afterwards only sets a new baseline, because a sensor that
+  loses power restarts its count from zero.
 
 <div class="odyssey-next" markdown>
 

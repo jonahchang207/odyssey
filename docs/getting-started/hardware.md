@@ -83,6 +83,12 @@ counts down, reverse it in the sensor constructor:
 pros::Rotation verticalEncoder(-11); // negative port = reversed
 ```
 
+!!! danger "Check the horizontal wheel by pushing sideways, not by spinning"
+    A backwards horizontal wheel plus a flipped offset sign looks perfect
+    when spinning in place and driving straight, then breaks the pose
+    whenever the robot turns while driving. Only the sideways push reveals
+    it. See [Verifying odometry accuracy](../tutorials/tuning.md#verifying-odometry-accuracy).
+
 <div class="odyssey-next" markdown>
 
 <p><strong>Measurements recorded?</strong><br>Turn the motors, sensors, dimensions, and controller defaults into a chassis.</p>

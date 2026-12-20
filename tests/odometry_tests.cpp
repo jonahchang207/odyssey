@@ -228,6 +228,23 @@ void testHalfTurnCalibration() {
          "half turn shift is twice the offset error");
     const odyssey::Pose full = spin(2 * kPi);
     near(std::hypot(full.x, full.y), 0, 1e-3, "full turn hides a wrong offset");
+
+    // same for a vertical wheel: the shift lands on the starting right axis
+    const double configuredVertical = -1.25;
+    const double trueVertical = 1.0;
+    for (const double turn : {kPi, -kPi}) {
+        odyssey::Pose estimate(0, 0, static_cast<float>(kPi / 2));
+        for (int i = 0; i < 100; i++) {
+            const double deltaTheta = turn / 100;
+            const odyssey::WheelDelta v{static_cast<float>(trueVertical * deltaTheta),
+                                        static_cast<float>(configuredVertical)};
+            estimate = odyssey::integrateArc(estimate, odyssey::verticalArc(v, deltaTheta), 0,
+                                             static_cast<float>(deltaTheta));
+        }
+        near(estimate.x, 2 * (configuredVertical - trueVertical), 1e-3,
+             "vertical half turn shift is twice the offset error, either direction");
+        near(estimate.y, 0, 1e-3, "vertical half turn: no shift along the forward axis");
+    }
 }
 
 } // namespace
