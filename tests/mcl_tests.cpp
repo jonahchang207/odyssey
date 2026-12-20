@@ -72,6 +72,34 @@ void testGeometry() {
          "rightward mounting offset and yaw transform");
     near(expectedRange(Pose(0, 0, kPi / 2), sensor, field), 12, 1.0e-4f,
          "robot heading transforms sensor mount");
+
+    // rectangle segments: 0 bottom, 1 right (x = 10, y from -10 up), 2 top, 3 left
+    SensorModel plain;
+    const RayHit right = castRay(Pose(0, 5, 0), plain, field);
+    near(right.range, 10, 1.0e-4f, "hit range");
+    check(right.segment == 1, "hit reports the segment it struck");
+    near(right.fraction, 0.75f, 1.0e-4f, "hit reports position along the segment");
+    const RayHit top = castRay(Pose(-6, 0, kPi / 2), plain, field);
+    check(top.segment == 2, "upward ray strikes the top segment");
+    near(top.fraction, 0.8f, 1.0e-4f, "top segment runs from +x to -x");
+    check(!std::isfinite(castRay(Pose(0, 0, 0), plain, parallel).range), "miss has no range");
+
+    std::vector<SensorModel> sensors(2);
+    sensors[1].enabled = false;
+    check(checkReading({0, 10, 63}, sensors) == ObservationRejection::NONE, "good reading");
+    check(checkReading({5, 10, 63}, sensors) == ObservationRejection::INVALID_INDEX,
+          "unknown sensor index");
+    check(checkReading({1, 10, 63}, sensors) == ObservationRejection::DISABLED,
+          "disabled sensor");
+    check(checkReading({0, std::numeric_limits<float>::quiet_NaN(), 63}, sensors) ==
+              ObservationRejection::NONFINITE,
+          "no-object reading");
+    check(checkReading({0, 0.2f, 63}, sensors) == ObservationRejection::OUT_OF_RANGE,
+          "reading inside the minimum range");
+    check(checkReading({0, 10, 5}, sensors) == ObservationRejection::LOW_CONFIDENCE,
+          "low confidence beyond 200 mm");
+    check(checkReading({0, 5, 5}, sensors) == ObservationRejection::NONE,
+          "confidence ignored below 200 mm");
 }
 
 void testAnglesAndEstimate() {

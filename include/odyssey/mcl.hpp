@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -151,11 +152,36 @@ float wrapAngle(float angle);
 /** Shortest signed math-frame angular difference target - current. */
 float shortestAngleDifference(float target, float current);
 
+/** The nearest map segment a sensor ray hits. */
+struct RayHit {
+    /** distance from the sensor origin, inches; infinity when nothing is hit */
+    float range = std::numeric_limits<float>::infinity();
+    /** index into FieldModel::segments of the segment that was hit */
+    std::size_t segment = 0;
+    /** hit position along the segment: 0 at (x1, y1), 1 at (x2, y2) */
+    float fraction = 0;
+};
+
+/**
+ * Cast a sensor's ray from its mounted origin and return the nearest hit.
+ * The range is infinity when the sensor is disabled, the pose is not finite,
+ * or no positive intersection exists.
+ */
+RayHit castRay(const Pose &pose, const SensorModel &sensor, const FieldModel &field);
+
 /**
  * Expected sensor-to-map range for a pose, or infinity when no positive
  * intersection exists. The sensor origin includes its mounting offset.
  */
 float expectedRange(const Pose &pose, const SensorModel &sensor, const FieldModel &field);
+
+/**
+ * Map-independent checks on one reading: a valid, enabled sensor, a finite
+ * range inside its limits, and enough confidence where the V5 sensor reports
+ * it. Returns NONE when the reading may be compared against the map.
+ */
+ObservationRejection checkReading(const Observation &observation,
+                                  const std::vector<SensorModel> &sensors);
 
 /** Normalize log weights with max-subtraction. Returns false on recovery. */
 bool normalizeLogWeights(const std::vector<float> &logWeights,

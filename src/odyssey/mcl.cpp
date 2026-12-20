@@ -53,10 +53,11 @@ OdometryDelta deltaBetween(const Pose &previous, const Pose &current) {
     };
 }
 
-float expectedRange(const Pose &pose, const SensorModel &sensor, const FieldModel &field) {
+RayHit castRay(const Pose &pose, const SensorModel &sensor, const FieldModel &field) {
+    RayHit hit;
     if (!sensor.enabled || !std::isfinite(pose.x) || !std::isfinite(pose.y) ||
         !std::isfinite(pose.theta)) {
-        return std::numeric_limits<float>::infinity();
+        return hit;
     }
 
     // Sensor offsets use robot coordinates: +x right, +y forward. Pose theta
@@ -69,8 +70,8 @@ float expectedRange(const Pose &pose, const SensorModel &sensor, const FieldMode
     const float directionX = std::cos(rayTheta);
     const float directionY = std::sin(rayTheta);
 
-    float nearest = std::numeric_limits<float>::infinity();
-    for (const Segment &segment : field.segments) {
+    for (std::size_t index = 0; index < field.segments.size(); ++index) {
+        const Segment &segment = field.segments[index];
         const float segmentX = segment.x2 - segment.x1;
         const float segmentY = segment.y2 - segment.y1;
         const float denominator = cross(directionX, directionY, segmentX, segmentY);
@@ -84,10 +85,37 @@ float expectedRange(const Pose &pose, const SensorModel &sensor, const FieldMode
             cross(toSegmentX, toSegmentY, directionX, directionY) / denominator;
         if (rayDistance >= -kRayEpsilon && segmentFraction >= -kRayEpsilon &&
             segmentFraction <= 1.0f + kRayEpsilon) {
-            nearest = std::min(nearest, std::max(0.0f, rayDistance));
+            const float distance = std::max(0.0f, rayDistance);
+            if (distance < hit.range) {
+                hit.range = distance;
+                hit.segment = index;
+                hit.fraction = std::clamp(segmentFraction, 0.0f, 1.0f);
+            }
         }
     }
-    return nearest;
+    return hit;
+}
+
+float expectedRange(const Pose &pose, const SensorModel &sensor, const FieldModel &field) {
+    return castRay(pose, sensor, field).range;
+}
+
+ObservationRejection checkReading(const Observation &observation,
+                                  const std::vector<SensorModel> &sensors) {
+    if (observation.sensorIndex >= sensors.size())
+        return ObservationRejection::INVALID_INDEX;
+    const SensorModel &sensor = sensors[observation.sensorIndex];
+    if (!sensor.enabled)
+        return ObservationRejection::DISABLED;
+    if (!std::isfinite(observation.range))
+        return ObservationRejection::NONFINITE;
+    if (observation.range < sensor.minimumRange || observation.range > sensor.maximumRange)
+        return ObservationRejection::OUT_OF_RANGE;
+    // the V5 sensor only reports a meaningful confidence beyond ~200 mm
+    if (observation.range >= sensor.confidenceMinimumRange &&
+        observation.confidence < sensor.minimumConfidence)
+        return ObservationRejection::LOW_CONFIDENCE;
+    return ObservationRejection::NONE;
 }
 
 bool normalizeLogWeights(const std::vector<float> &logWeights,
@@ -247,39 +275,24 @@ bool Filter::selectObservations(const std::vector<Observation> &observations, St
     for (const Observation &observation : observations) {
         ObservationResult result;
         result.observation = observation;
-        if (observation.sensorIndex >= sensors_.size()) {
-            result.rejection = ObservationRejection::INVALID_INDEX;
-        } else {
+        result.rejection = checkReading(observation, sensors_);
+        if (result.rejection == ObservationRejection::NONE) {
             const SensorModel &sensor = sensors_[observation.sensorIndex];
-            if (!sensor.enabled)
-                result.rejection = ObservationRejection::DISABLED;
-            else if (!std::isfinite(observation.range))
-                result.rejection = ObservationRejection::NONFINITE;
-            else if (observation.range < sensor.minimumRange ||
-                     observation.range > sensor.maximumRange)
-                result.rejection = ObservationRejection::OUT_OF_RANGE;
-            else if (observation.range >= sensor.confidenceMinimumRange &&
-                     observation.confidence < sensor.minimumConfidence)
-                result.rejection = ObservationRejection::LOW_CONFIDENCE;
+            result.expectedRange = expectedRange(estimate_.pose, sensor, field_);
+            status.raycastCount++;
+            if (!std::isfinite(result.expectedRange))
+                result.rejection = ObservationRejection::NO_MAP_INTERSECTION;
+            else if (result.expectedRange > sensor.maximumRange)
+                result.rejection = ObservationRejection::EXPECTED_OUT_OF_RANGE;
             else {
-                result.expectedRange = expectedRange(estimate_.pose, sensor, field_);
-                status.raycastCount++;
-                if (!std::isfinite(result.expectedRange))
-                    result.rejection = ObservationRejection::NO_MAP_INTERSECTION;
-                else if (result.expectedRange > sensor.maximumRange)
-                    result.rejection = ObservationRejection::EXPECTED_OUT_OF_RANGE;
+                result.residual = observation.range - result.expectedRange;
+                if (std::fabs(result.residual) > config_.measurement.maximumResidualForTrustedHit)
+                    result.rejection = ObservationRejection::RESIDUAL_GATE;
                 else {
-                    result.residual = observation.range - result.expectedRange;
-                    if (std::fabs(result.residual) >
-                        config_.measurement.maximumResidualForTrustedHit)
-                        result.rejection = ObservationRejection::RESIDUAL_GATE;
-                    else {
-                        result.rejection = ObservationRejection::NONE;
-                        usableObservationIndices_.push_back(observationResults_.size());
-                        const float scale =
-                            clampPositive(config_.measurement.maximumResidualForTrustedHit, 1.0f);
-                        qualitySum += std::max(0.0f, 1.0f - std::fabs(result.residual) / scale);
-                    }
+                    usableObservationIndices_.push_back(observationResults_.size());
+                    const float scale =
+                        clampPositive(config_.measurement.maximumResidualForTrustedHit, 1.0f);
+                    qualitySum += std::max(0.0f, 1.0f - std::fabs(result.residual) / scale);
                 }
             }
         }
