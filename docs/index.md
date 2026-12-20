@@ -74,16 +74,17 @@ pros c apply odyssey
 
 - **Exploring localization**
 
-    Understand the optional distance-sensor particle filter, correction gates,
-    telemetry, and validation process. [Explore MCL →](explanation/monte-carlo-localization.md)
+    Fuse odometry with distance sensors through a Kalman filter, then learn
+    the correction gates, telemetry, and validation process.
+    [Explore the Kalman filter →](explanation/kalman-filter.md)
 
 </div>
 
 ## One pose, every motion
 
 Tracking wheels and an IMU produce raw odometry. Motion controllers consume the
-selected pose, while the optional MCL layer can run in shadow mode or provide a
-carefully gated correction. Raw odometry remains the default and the fallback.
+selected pose, while the optional localization layer (a Kalman or particle
+filter) can run in shadow mode or provide a carefully gated correction. Raw odometry remains the default and the fallback.
 
 ![Odyssey data flow from sensors through odometry and optional localization to motion controllers](assets/system-overview-material.svg){ .odyssey-diagram }
 
@@ -135,9 +136,10 @@ void autonomous() {
     Tank, arcade, and curvature drive with optional exponential input curves,
     deadbands, and minimum output.
 
-- **Optional MCL safety layer**
+- **Optional distance-sensor localization**
 
-    Run distance-sensor localization without affecting motion, then enable
+    A Kalman filter (or particle filter) fuses odometry with distance
+    sensors on the walls. Run it without affecting motion, then enable
     correction only after confidence gates pass.
 
 - **Inspectable by design**

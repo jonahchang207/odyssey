@@ -15,8 +15,10 @@ turns and drives, boomerang `moveToPose`, and pure pursuit path following —
 inspired by [LemLib](https://github.com/LemLib/LemLib) and
 [EZ-Template](https://github.com/EZ-Robotics/EZ-Template).
 
-An optional Monte Carlo localization layer can run from V5 Distance Sensors in
-shadow mode, while preserving raw odometry as the default driving pose. See the
+An optional localization layer fuses odometry with V5 Distance Sensors aimed at
+the field walls, using an extended Kalman filter or a particle filter, while
+preserving raw odometry as the default driving pose. See the
+[Kalman filter guide](docs/explanation/kalman-filter.md) and the
 [MCL architecture and validation guide](docs/explanation/monte-carlo-localization.md).
 
 ## 📖 Documentation

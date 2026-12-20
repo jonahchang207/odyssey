@@ -1,11 +1,21 @@
 # Localization API
 
-Include `odyssey/api.hpp`. MCL is optional and has no effect until configured
-and started.
+Include `odyssey/api.hpp`. Localization is optional and has no effect until
+configured and started. It runs one of two filters over the same distance
+sensors, modes, and correction gates:
+
+```cpp
+enum class LocalizationEstimator { MONTE_CARLO, KALMAN };
+```
+
+`KALMAN` (the [extended Kalman filter](../explanation/kalman-filter.md)) is
+the better choice for most robots. `MONTE_CARLO` (the
+[particle filter](../explanation/monte-carlo-localization.md)) is the default
+so existing configurations keep their behavior.
 
 !!! warning "Validate in shadow mode first"
-    `SHADOW` leaves every chassis motion on raw odometry while exposing the MCL
-    estimate and telemetry for comparison. Move to `CORRECTION` only after the
+    `SHADOW` leaves every chassis motion on raw odometry while exposing the
+    filter's estimate and telemetry for comparison. Move to `CORRECTION` only after the
     physical validation sequence consistently improves known-pose results.
 
 ## Lifecycle and pose selection
@@ -25,24 +35,31 @@ Pose getLocalizationOutputPose(bool radians = false);
 LocalizationStatus getLocalizationStatus();
 ```
 
-`configureLocalization` returns `false` for an empty particle set, empty field,
-or reconfiguration while running. `startLocalization` allocates the PROS task
-once and initializes particles at the current raw pose. `stopLocalization` and
+`configureLocalization` returns `false` for an empty field, a particle filter
+with no particles, or reconfiguration while running. `startLocalization`
+allocates the PROS task once and initializes the filter at the current raw
+pose. `stopLocalization` and
 `DISABLED` both make the output raw odometry; disabled mode also skips filter
-work. `resetLocalization` performs known-pose Gaussian initialization around
-raw odometry. `Chassis::setPose` calls it automatically, while the odometry reset
+work. `resetLocalization` re-initializes the filter around raw odometry with
+its configured starting uncertainty. `Chassis::setPose` calls it automatically, while the odometry reset
 generation also protects direct free-function resets.
 
-`getOdometryPose` is always raw. `getLocalizedPose` is the particle estimate.
+`getOdometryPose` is always raw. `getLocalizedPose` is the filter's estimate.
 `getLocalizationOutputPose` is what `Chassis::getPose` uses: raw in disabled and
 shadow modes, or raw odometry composed with the latest accepted field-to-odometry
 correction in correction mode.
 
 ## Configuration types
 
-`LocalizationConfig` centralizes the particle count, update period, static field
-segments, N distance sensors, motion/measurement noise, ESS threshold,
-roughening, pose-reset discontinuity limits, correction gates, and telemetry.
+`LocalizationConfig` centralizes the estimator choice, update period, static
+field segments, N distance sensors, pose-reset discontinuity limits,
+correction gates, and telemetry, plus each filter's own parameters:
+`filter` (`mcl::Config`: particle count, noise, ESS threshold, roughening)
+and `kalman` (`ekf::Config`: noise, gates, latency, heading policy; see the
+[defaults table](../explanation/kalman-filter.md#defaults)). Correction
+gates apply to both filters except `minimumEffectiveSampleSizeRatio`, which
+is particle-filter only. `LocalizationStatus` reports the active `estimator`;
+`particleCount` and `effectiveSampleSize` are 0 for the Kalman filter.
 Device pointers are non-owning and must remain alive while localization runs.
 
 `mcl::FieldModel::rectangle(minX, maxX, minY, maxY)` creates the four inside-wall

@@ -26,6 +26,70 @@ Both start from a known pose in Odyssey, so the particle filter's ability to
 hold several hypotheses rarely matters. The EKF is the better choice for
 most robots; MCL remains available for comparison and experiments.
 
+## Configuration
+
+Mount four V5 Distance Sensors facing the four walls, as far apart as your
+build allows, with nothing of the robot in front of their windows. Then
+configure localization after the chassis has calibrated:
+
+```cpp
+pros::Distance frontDistance(13);
+pros::Distance rightDistance(14);
+pros::Distance backDistance(15);
+pros::Distance leftDistance(16);
+
+void initialize() {
+    chassis.calibrate();
+
+    odyssey::LocalizationConfig localization;
+    localization.estimator = odyssey::LocalizationEstimator::KALMAN;
+    localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
+    localization.distanceSensors = {
+        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = -M_PI_2}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = M_PI}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = M_PI_2}},
+    };
+    if (odyssey::configureLocalization(localization))
+        odyssey::startLocalization();
+}
+```
+
+Each mount is measured from the tracking center: `offsetX` to the right,
+`offsetY` forward (inches), and `yaw` counterclockwise from straight ahead
+(radians). Measure them carefully; a mount that is off by half an inch puts
+the same error into every correction from that sensor.
+
+!!! warning "Use field coordinates"
+    The default map, `mcl::FieldModel::rectangle(-70.2, 70.2, -70.2, 70.2)`,
+    is the field's inside walls with `(0, 0)` at the center and `+y` away
+    from your driver station. `chassis.setPose` must place the robot in that
+    same frame, e.g. `chassis.setPose(-36, -62, 0)`, not `(0, 0, 0)` at your
+    starting tile. Otherwise every reading disagrees with the map and is
+    rejected. If your paths use another origin, shift the rectangle to match.
+
+### From shadow to correction
+
+1. **`SHADOW`** (the example's default): motions drive on raw odometry while
+   `getLocalizedPose()` and `getLocalizationStatus()` show what the filter
+   thinks. Park the robot at measured spots and compare. Drive routes and
+   watch the filter hold position while odometry drifts.
+2. **`CORRECTION`**: the driving pose follows the filter through the gates in
+   `localization.correction`. By default (`requireStationary = true`)
+   corrections are applied while the robot is stopped, at most 0.5" per
+   update, and then held while it drives, so a correction never lands in the
+   middle of a PID motion. The filter itself keeps tracking while moving, so
+   the moment the robot stops, the pose snaps toward an estimate that is
+   already current. Set `requireStationary = false` for continuous
+   correction once you trust it, and consider a smaller
+   `maximumTranslationStep` so corrections stay gentle mid-motion.
+
+`updatePeriodMs` (50 ms by default) should not be faster than the sensors
+refresh, or the filter re-fuses the same reading as if it were new. Turn on
+`telemetryEnabled` to see each sensor's range, predicted range, residual,
+and rejection reason (`OBLIQUE_INCIDENCE`, `NEAR_CORNER`, `RESIDUAL_GATE`,
+and the hardware checks).
+
 ## Research conclusions
 
 1. The [VEX V5 Distance Sensor guide](https://kb.vex.com/hc/en-us/articles/360050696511-Using-the-Distance-Sensor-with-VEX-V5)

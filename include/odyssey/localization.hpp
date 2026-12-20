@@ -3,15 +3,27 @@
 #include <cstdint>
 #include <vector>
 
+#include "odyssey/ekf.hpp"
 #include "odyssey/mcl.hpp"
 #include "pros/distance.hpp"
 
 namespace odyssey {
 
+/** Which filter fuses odometry with the distance sensors. */
+enum class LocalizationEstimator {
+    /** particle filter (Monte Carlo localization) */
+    MONTE_CARLO,
+    /**
+     * extended Kalman filter: a few raycasts per update instead of
+     * thousands, a smooth deterministic estimate, and explicit uncertainty
+     */
+    KALMAN
+};
+
 enum class LocalizationMode {
-    /** no MCL task work and raw odometry is always returned */
+    /** no filter work and raw odometry is always returned */
     DISABLED,
-    /** run MCL for telemetry while all driving continues on raw odometry */
+    /** run the filter for telemetry while all driving continues on raw odometry */
     SHADOW,
     /** apply only stable, gated corrections through a field-to-odometry transform */
     CORRECTION
@@ -37,14 +49,17 @@ enum class CorrectionRejection {
     ODOMETRY_DISCONTINUITY
 };
 
-/** A non-owning PROS device plus its robot-relative MCL model. */
+/** A non-owning PROS device plus its robot-relative sensor model. */
 struct DistanceSensorConfig {
     pros::Distance *device = nullptr;
     mcl::SensorModel model;
 };
 
+/** Gates between the filter estimate and the driving pose, for either estimator. */
 struct CorrectionConfig {
+    /** readings the filter must have used this update */
     std::size_t minimumValidSensors = 2;
+    /** particle filter only: minimum effective sample size / particle count */
     float minimumEffectiveSampleSizeRatio = 0.10f;
     float maximumSigmaX = 3.0f;
     float maximumSigmaY = 3.0f;
@@ -69,7 +84,12 @@ struct CorrectionConfig {
 
 /** Centralized configuration for the independent localization service. */
 struct LocalizationConfig {
+    /** which filter to run. MONTE_CARLO keeps existing configurations unchanged */
+    LocalizationEstimator estimator = LocalizationEstimator::MONTE_CARLO;
+    /** particle filter parameters (MONTE_CARLO) */
     mcl::Config filter;
+    /** Kalman filter parameters (KALMAN) */
+    ekf::Config kalman;
     /** Default is the centered 140.4-inch V5RC inside-wall perimeter. */
     mcl::FieldModel field = mcl::FieldModel::rectangle(-70.2f, 70.2f, -70.2f, 70.2f);
     std::vector<DistanceSensorConfig> distanceSensors;
@@ -96,6 +116,7 @@ struct SensorTelemetry {
 struct LocalizationStatus {
     LocalizationState state = LocalizationState::UNINITIALIZED;
     LocalizationMode mode = LocalizationMode::DISABLED;
+    LocalizationEstimator estimator = LocalizationEstimator::MONTE_CARLO;
     Pose odometryPose;
     Pose localizedPose;
     Pose outputPose;
@@ -104,9 +125,11 @@ struct LocalizationStatus {
     float varianceX = 0;
     float varianceY = 0;
     float sigmaTheta = 0;
+    /** particle filter only; 0 for the Kalman filter */
     float effectiveSampleSize = 0;
     float measurementQuality = 0;
     std::size_t validSensorCount = 0;
+    /** particle filter only; 0 for the Kalman filter */
     std::size_t particleCount = 0;
     std::size_t raycastCount = 0;
     bool measurementAccepted = false;
@@ -123,7 +146,10 @@ struct LocalizationStatus {
     std::vector<SensorTelemetry> sensors;
 };
 
-/** Configure MCL. Returns false if the service is currently running. */
+/**
+ * Configure localization. Returns false while the service is running, for an
+ * empty field, or for a particle filter with no particles.
+ */
 bool configureLocalization(const LocalizationConfig &config);
 
 /** Initialize at raw odometry and start the independent periodic task. */
@@ -132,7 +158,7 @@ bool startLocalization();
 /** Stop filter updates. Raw odometry immediately becomes the output pose. */
 void stopLocalization();
 
-/** Reinitialize the particle cloud around the current raw odometry pose. */
+/** Reinitialize the filter at the current raw odometry pose. */
 bool resetLocalization();
 
 void setLocalizationMode(LocalizationMode mode);
@@ -141,7 +167,7 @@ LocalizationMode getLocalizationMode();
 /** Raw odometry, unaffected by localization. */
 Pose getOdometryPose(bool radians = false);
 
-/** Latest MCL estimate, or raw odometry before initialization. */
+/** Latest filter estimate, or raw odometry before initialization. */
 Pose getLocalizedPose(bool radians = false);
 
 /** Selected driving pose; corrected only in CORRECTION mode after all gates pass. */

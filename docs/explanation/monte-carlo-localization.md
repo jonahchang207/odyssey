@@ -6,6 +6,10 @@ odometry supplies each MCL prediction, remains available through
 `getOdometryPose()`, and is the driving pose whenever MCL is disabled, stale, or
 not permitted to correct.
 
+For most robots the [Kalman filter](kalman-filter.md) is the better choice:
+the same sensors, modes, and gates at a fraction of the cost, with a smooth
+estimate. Select it with `LocalizationEstimator::KALMAN`.
+
 This is an advanced layer. First establish repeatable raw odometry and tuned
 motions with [Hardware Setup](../getting-started/hardware.md),
 [Configuration](../getting-started/configuration.md), and
