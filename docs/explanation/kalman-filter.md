@@ -227,14 +227,33 @@ correction.
 
 ### Re-acquisition after a collision
 
-A hard shove can move the robot further than the gate allows while $P$ is
-small, and then every reading would be rejected. Obstacles only ever make a
-reading *shorter*, so a reading gated for being *longer* than expected
-points at the estimate, not the world. If, for `recoverySteps` updates in a
-row, a reading is gated long and either an opposing reading is gated short
-or nothing fused at all, the filter adds the initial uncertainty back to
-$P$ and the walls pull it in. A lone long reading while the other walls
-agree, such as a person standing just outside the field, stays gated.
+A hard shove can move the robot further than the gates allow while $P$ is
+small, and then every reading on the shifted axis would be rejected. Widening
+$P$ alone cannot help once the error exceeds `maximumResidual`, because that
+limit is fixed. Obstacles only ever make a reading *shorter*, so a long
+reading is the sign that the estimate, not the world, is wrong, and a real
+shift looks like a specific pattern: two facing sensors (on opposite walls)
+gated together, one reading long and one short, by the same amount.
+
+If that pair is seen for `recoverySteps` updates in a row, the filter moves
+the estimate by the shift the pair implies (a least-squares fit when several
+pairs disagree in direction, such as two axes at once) and adds the initial
+uncertainty back to $P$, and the walls pull it in from there. Heading is
+never moved. A pair has to be consistent to count: the two gradients must
+point within 20° of opposite, and the shifts they imply must agree within 3
+measurement sigmas. So an obstacle beside one sensor, or two unrelated
+readings on different axes, never moves the estimate, however long it lasts.
+
+Two other cases do not move the estimate. A long reading gated within
+`maximumResidual` while *nothing* fused only widens $P$, since there is no
+second wall to measure a shift against. A lone long reading while the other
+walls agree, such as a person standing just outside the field, counts for
+nothing.
+
+!!! note "Needs two facing sensors in range"
+    Without a pair of facing sensors that can both see their walls from the
+    true position, a shift beyond `maximumResidual` cannot be recovered
+    automatically. Call `setPose` or `resetLocalization` instead.
 
 ### Numerical safety
 
@@ -258,7 +277,7 @@ the driving pose.
 | `maximumResidual` | 12 | in |
 | `maximumIncidenceAngle` | 0.785 | rad (45°) |
 | `cornerMargin` | 3 | in |
-| `recoverySteps` | 5 | updates; 0 disables re-acquisition |
+| `recoverySteps` | 5 | updates of a consistent facing pair; 0 disables re-acquisition |
 | `correctHeading` | false | walls correct position only |
 
 The range noise comes straight from the sensor's specification, which is
@@ -277,8 +296,8 @@ drifts about 16" while the filter's error stays around 1.5" RMS.
 The core has no PROS dependency. `make -C tests test` runs it on a computer:
 Jacobian against finite differences, exact prediction through combined turns
 and drives, convergence, tracking through odometry drift, every gate,
-both heading policies, latency weighting, re-acquisition (and its two
-false-alarm cases), and covariance health over a long noisy run.
+both heading policies, latency weighting, re-acquisition (shifts beyond the
+gate, both axes, a turned robot, and the false-alarm cases), and covariance health over a long noisy run.
 
 <div class="odyssey-next" markdown>
 

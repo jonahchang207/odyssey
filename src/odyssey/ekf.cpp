@@ -11,6 +11,12 @@ namespace {
 constexpr double kMinimumVariance = 1.0e-9;
 /** below this a time step is too short to turn motion into a velocity */
 constexpr double kMinimumVelocityDt = 1.0e-3;
+/** gated readings face each other if their position gradients are within 20 degrees of opposite */
+constexpr double kFacingCosine = 0.9396926207859084; // cos(20 degrees)
+/** facing readings agree on a shift if their estimates differ by under this many sigmas */
+constexpr double kShiftAgreementSigmas = 3.0;
+/** the shift's normal matrix counts as singular below this fraction of trace^2 (pairs under ~11 degrees apart) */
+constexpr double kSingularFraction = 1.0e-2;
 
 double square(double value) { return value * value; }
 
@@ -167,6 +173,16 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
         return false;
     }
     result.residual = observation.range - model.hit.range;
+    // the sensor's own accuracy at this range; also the scale for judging
+    // whether two gated readings agree on a shift
+    const double rangeSigma =
+        std::max({static_cast<double>(config_.rangeSigmaMinimum),
+                  static_cast<double>(config_.rangeSigmaFraction) * model.hit.range, 1.0e-3});
+    const auto gate = [&]() {
+        gated_.push_back({result.residual, model.jacobian[0], model.jacobian[1], rangeSigma});
+        result.rejection = mcl::ObservationRejection::RESIDUAL_GATE;
+        return false;
+    };
     if (model.hit.range > sensor.maximumRange) {
         result.rejection = mcl::ObservationRejection::EXPECTED_OUT_OF_RANGE;
         return false;
@@ -179,18 +195,13 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
         result.rejection = mcl::ObservationRejection::NEAR_CORNER;
         return false;
     }
-    if (std::fabs(result.residual) > config_.maximumResidual) {
-        result.rejection = mcl::ObservationRejection::RESIDUAL_GATE;
-        return false;
-    }
+    if (std::fabs(result.residual) > config_.maximumResidual)
+        return gate();
 
     // measurement noise: the sensor's own accuracy, plus how far the range
     // moves during the sensor's latency
     const std::array<double, 3> &h = model.jacobian;
     const double rangeRate = h[0] * velocity_[0] + h[1] * velocity_[1] + h[2] * velocity_[2];
-    const double rangeSigma =
-        std::max({static_cast<double>(config_.rangeSigmaMinimum),
-                  static_cast<double>(config_.rangeSigmaFraction) * model.hit.range, 1.0e-3});
     const double measurementVariance =
         square(rangeSigma) + square(rangeRate * config_.rangeLatency);
 
@@ -204,10 +215,8 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
         result.rejection = mcl::ObservationRejection::NONFINITE;
         return false;
     }
-    if (square(result.residual) / innovationVariance > config_.innovationGate) {
-        result.rejection = mcl::ObservationRejection::RESIDUAL_GATE;
-        return false;
-    }
+    if (square(result.residual) / innovationVariance > config_.innovationGate)
+        return gate();
 
     std::array<double, 3> gain{};
     for (int i = 0; i < 3; ++i)
@@ -236,10 +245,70 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
     return true;
 }
 
+bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX, double &shiftY) {
+    // A shift d of the estimate changes a reading's expected range by g . d,
+    // and the truth is where expected + g . d = measured, so g . d = residual.
+    // A long reading A and a short reading B on facing walls are consistent
+    // with one shift when their gradients are nearly opposite and both put the
+    // shift the same distance along A's direction u. Each such pair gives the
+    // equation u . d = s, with s the mean of the two distances; the shift is
+    // the least-squares solution over every pair
+    double aXX = 0;
+    double aXY = 0;
+    double aYY = 0;
+    double bX = 0;
+    double bY = 0;
+    std::size_t pairs = 0;
+    for (const GatedReading &a : gated) {
+        const double lengthA = std::hypot(a.gradientX, a.gradientY);
+        if (a.residual <= 0 || lengthA <= 0)
+            continue;
+        for (const GatedReading &b : gated) {
+            const double lengthB = std::hypot(b.gradientX, b.gradientY);
+            if (b.residual >= 0 || lengthB <= 0)
+                continue;
+            const double facing =
+                (a.gradientX * b.gradientX + a.gradientY * b.gradientY) / (lengthA * lengthB);
+            if (facing > -kFacingCosine)
+                continue;
+            const double distanceA = a.residual / lengthA;
+            const double distanceB = -b.residual / lengthB;
+            if (std::fabs(distanceA - distanceB) >
+                kShiftAgreementSigmas * std::hypot(a.sigma, b.sigma))
+                continue;
+            const double directionX = a.gradientX / lengthA;
+            const double directionY = a.gradientY / lengthA;
+            const double distance = 0.5 * (distanceA + distanceB);
+            aXX += directionX * directionX;
+            aXY += directionX * directionY;
+            aYY += directionY * directionY;
+            bX += distance * directionX;
+            bY += distance * directionY;
+            pairs++;
+        }
+    }
+    if (pairs == 0)
+        return false;
+
+    // when every pair points along one axis the normal matrix is singular and
+    // the shift is only known along it: take the minimum-norm solution
+    const double trace = aXX + aYY;
+    const double determinant = aXX * aYY - aXY * aXY;
+    if (determinant > kSingularFraction * trace * trace) {
+        shiftX = (aYY * bX - aXY * bY) / determinant;
+        shiftY = (aXX * bY - aXY * bX) / determinant;
+    } else {
+        shiftX = bX / trace;
+        shiftY = bY / trace;
+    }
+    return std::isfinite(shiftX) && std::isfinite(shiftY);
+}
+
 StepStatus Filter::step(const mcl::OdometryDelta &delta,
                         const std::vector<mcl::Observation> &observations, float dtSeconds) {
     StepStatus status;
     results_.clear();
+    gated_.clear();
     if (std::isfinite(delta.forward) && std::isfinite(delta.rightward) &&
         std::isfinite(delta.theta))
         predict(delta, dtSeconds);
@@ -259,25 +328,38 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
         results_.push_back(result);
     }
 
-    // Re-acquire after the estimate jumps further than the gate allows (a
-    // collision). Obstacles only shorten readings, so the trigger is a reading
-    // gated for being long, confirmed either by an opposing reading gated for
-    // being short (the pattern a real pose shift makes) or by nothing fusing
-    // at all. A lone long reading while other walls agree is left gated.
+    // Re-acquire after the estimate ends up further from the truth than the
+    // gates allow (a collision). Obstacles only shorten readings, so a pose
+    // shift shows as a PAIR of gated readings on facing sensors, one long and
+    // one short, that imply the same shift (see facingShift). A step with such
+    // a pair counts toward recoverySteps; when the count is reached the
+    // estimate moves by the shift and the uncertainty is widened by the
+    // initial sigmas so the walls pull it the rest of the way. The jump is not
+    // limited by maximumResidual, which widening the covariance could never
+    // loosen. Heading is never moved. Without a pair of facing sensors in
+    // range, a shift beyond maximumResidual cannot be recovered here: call
+    // setPose or resetLocalization.
+    // A long reading gated within maximumResidual while nothing at all fused
+    // also counts, but only widens the uncertainty: there is nothing to
+    // measure a shift with. A lone long reading while other walls agree, such
+    // as a person standing just outside the field, counts for nothing.
+    double shiftX = 0;
+    double shiftY = 0;
+    const bool shifted = facingShift(gated_, shiftX, shiftY);
     bool gatedLong = false;
-    bool gatedShort = false;
-    for (const mcl::ObservationResult &result : results_) {
-        if (result.rejection != mcl::ObservationRejection::RESIDUAL_GATE ||
-            std::fabs(result.residual) > config_.maximumResidual)
-            continue;
-        gatedLong = gatedLong || result.residual > 0;
-        gatedShort = gatedShort || result.residual < 0;
-    }
-    if (gatedLong && (gatedShort || status.fusedCount == 0))
+    for (const mcl::ObservationResult &result : results_)
+        gatedLong = gatedLong || (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE &&
+                                  result.residual > 0 &&
+                                  result.residual <= config_.maximumResidual);
+    if (shifted || (gatedLong && status.fusedCount == 0))
         longGatedSteps_++;
     else
         longGatedSteps_ = 0;
     if (config_.recoverySteps > 0 && longGatedSteps_ >= config_.recoverySteps) {
+        if (shifted) {
+            state_.x += static_cast<float>(shiftX);
+            state_.y += static_cast<float>(shiftY);
+        }
         covariance_[0][0] += square(config_.initialSigmaX);
         covariance_[1][1] += square(config_.initialSigmaY);
         if (config_.correctHeading)

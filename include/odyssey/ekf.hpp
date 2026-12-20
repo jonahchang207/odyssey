@@ -55,11 +55,19 @@ struct Config {
      */
     float cornerMargin = 3.0f;
     /**
-     * Updates in a row with a reading gated for being LONGER than expected
-     * before the filter widens its uncertainty by the initial sigmas to
-     * re-acquire. Obstacles only ever shorten readings, so persistent long
-     * readings mean the estimate itself is off, e.g. after a collision moved
-     * the robot further than the gate allows. 0 disables recovery
+     * Updates in a row with a pair of facing sensors (on opposite walls)
+     * gated with one reading longer and one shorter than expected, both
+     * implying the same shift of the robot, before the filter re-acquires.
+     * It then moves the estimate by that shift (least squares over every such
+     * pair) and widens its uncertainty by the initial sigmas. Obstacles only
+     * ever shorten readings, so a facing long and short pair that agree on
+     * the shift mean the estimate itself is off, e.g. after a collision. The
+     * jump is not limited by maximumResidual, and heading is never moved.
+     *
+     * A long reading gated within maximumResidual while nothing at all fused
+     * also counts, but only widens the uncertainty. Without a pair of facing
+     * sensors in range, a shift beyond maximumResidual cannot be recovered
+     * automatically: call setPose or resetLocalization. 0 disables recovery
      */
     std::size_t recoverySteps = 5;
     /**
@@ -93,7 +101,7 @@ struct StepStatus {
     std::size_t raycastCount = 0;
     /** mean of 1 - |residual| / maximumResidual over fused readings, 0 to 1 */
     float measurementQuality = 0;
-    /** uncertainty was widened this step to re-acquire (see recoverySteps) */
+    /** uncertainty was widened, and the estimate possibly shifted, to re-acquire (see recoverySteps) */
     bool reacquiring = false;
     /** false if the state went non-finite and the filter recovered */
     bool finite = true;
@@ -136,11 +144,28 @@ class Filter {
     /** field-frame velocity over the last prediction: in/s, in/s, rad/s */
     std::array<double, 3> velocity_{};
     std::vector<mcl::ObservationResult> results_;
-    /** consecutive steps with a reading gated for reading long */
+    /** a reading rejected by a residual gate, kept to look for a pose shift */
+    struct GatedReading {
+        double residual;
+        /** d(range) / d(x, y); its magnitude is 1 / cos(incidence) */
+        double gradientX;
+        double gradientY;
+        /** the reading's own noise, in inches of range */
+        double sigma;
+    };
+    /** readings gated by residual this step */
+    std::vector<GatedReading> gated_;
+    /** consecutive steps with evidence the estimate is off (see recoverySteps) */
     std::size_t longGatedSteps_ = 0;
 
     void resetCovariance();
     void predict(const mcl::OdometryDelta &delta, float dtSeconds);
+    /**
+     * The shift of the estimate that explains the gated readings of facing
+     * sensors, or false if no long and short pair agree on one.
+     */
+    static bool facingShift(const std::vector<GatedReading> &gated, double &shiftX,
+                            double &shiftY);
     bool fuse(const mcl::Observation &observation, mcl::ObservationResult &result,
               StepStatus &status);
 };

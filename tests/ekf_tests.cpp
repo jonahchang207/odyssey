@@ -399,6 +399,172 @@ void testRecovery() {
     near(lone.pose().x, start.x, 0.05, "a lone long reading does not move the estimate");
 }
 
+/** a filter settled on perfect readings at `start`, with the given sensors */
+ekf::Filter settledAt(const ekf::Config &config, const std::vector<SensorModel> &sensors,
+                      const Pose &start) {
+    ekf::Filter filter(config, kField, sensors);
+    filter.initialize(start);
+    for (int i = 0; i < 40; i++)
+        filter.step({}, readingsAt(start, sensors), 0.05f);
+    return filter;
+}
+
+/** what a re-acquisition run measured */
+struct ShiftRun {
+    /** first step (1-based) whose estimate is within 1 in of the truth, 0 if never */
+    int stepsToRecover = 0;
+    /** worst error after that first step */
+    double worstAfter = 0;
+    double finalError = 0;
+    int reacquisitions = 0;
+};
+
+/** settle at `start`, then feed readings from `truth` for `steps` updates */
+ShiftRun runShift(const ekf::Config &config, const std::vector<SensorModel> &sensors,
+                  const Pose &start, const Pose &truth, int steps) {
+    ekf::Filter filter = settledAt(config, sensors, start);
+    ShiftRun run;
+    for (int i = 1; i <= steps; i++) {
+        run.reacquisitions += filter.step({}, readingsAt(truth, sensors), 0.05f).reacquiring;
+        const double error = std::hypot(filter.pose().x - truth.x, filter.pose().y - truth.y);
+        if (run.stepsToRecover == 0 && error < 1)
+            run.stepsToRecover = i;
+        else if (run.stepsToRecover != 0)
+            run.worstAfter = std::fmax(run.worstAfter, error);
+        run.finalError = error;
+    }
+    return run;
+}
+
+void report(const std::string &name, const ShiftRun &run) {
+    std::cout << "  " << name << ": recovered after " << run.stepsToRecover << " steps, worst after "
+              << run.worstAfter << " in, final error " << run.finalError << " in, "
+              << run.reacquisitions << " reacquisitions\n";
+}
+
+void testRecoveryBeyondTheGate() {
+    // the estimate is more than maximumResidual (12 in) off, so the facing
+    // right and left sensors are gated by the fixed limit. Start and end poses
+    // straddle the field center so both sensors stay inside their 78 in range
+    const std::vector<SensorModel> sensors = fourSensors();
+    const ekf::Config config;
+    const int limit = static_cast<int>(config.recoverySteps) + 5;
+    const ShiftRun shift = runShift(config, sensors, Pose(-7, 0, kPi / 2), Pose(7, 0, kPi / 2), 400);
+    report("14 in shift", shift);
+    check(shift.stepsToRecover > 0 && shift.stepsToRecover <= limit,
+          "a 14 in shift recovers within recoverySteps + 5 steps (took " +
+              std::to_string(shift.stepsToRecover) + ")");
+    check(shift.worstAfter < 1,
+          "the 14 in shift stays recovered (worst " + std::to_string(shift.worstAfter) + " in)");
+    check(shift.reacquisitions >= 1, "the 14 in shift reports re-acquisition");
+
+    // both axes at once: x +16 and y -12
+    const ShiftRun diagonal =
+        runShift(config, sensors, Pose(-8, 6, kPi / 2), Pose(8, -6, kPi / 2), 400);
+    report("diagonal shift", diagonal);
+    check(diagonal.stepsToRecover > 0 && diagonal.stepsToRecover <= limit,
+          "a diagonal shift recovers on both axes (took " +
+              std::to_string(diagonal.stepsToRecover) + ")");
+    check(diagonal.worstAfter < 1, "the diagonal shift stays recovered (worst " +
+                                       std::to_string(diagonal.worstAfter) + " in)");
+
+    // the same 14 in shift with the robot turned 30 degrees: the gradients
+    // are no longer axis aligned. Rays meet the walls 30 degrees off
+    // perpendicular, so they are longer than the default 78 in sensor range
+    std::vector<SensorModel> longSensors = sensors;
+    for (SensorModel &sensor : longSensors)
+        sensor.maximumRange = 120;
+    const float heading = 30 * kPi / 180;
+    const Pose before(-7, 0, heading);
+    ekf::Filter probe = settledAt(config, longSensors, before);
+    check(probe.step({}, readingsAt(before, longSensors), 0.05f).fusedCount == 4,
+          "all four rays fuse at 30 degrees");
+    const ShiftRun turned = runShift(config, longSensors, before, Pose(7, 0, heading), 400);
+    report("14 in shift at 30 degrees", turned);
+    check(turned.stepsToRecover > 0 && turned.stepsToRecover <= limit,
+          "a 14 in shift recovers at 30 degrees (took " + std::to_string(turned.stepsToRecover) +
+              ")");
+    check(turned.worstAfter < 1, "the 30 degree shift stays recovered (worst " +
+                                     std::to_string(turned.worstAfter) + " in)");
+}
+
+void testRecoveryIgnoresUnrelatedReadings() {
+    const std::vector<SensorModel> sensors = fourSensors();
+    const Pose start(0, 0, kPi / 2);
+    const ekf::Config config;
+
+    // what sigmaX settles at with perfect readings
+    ekf::Filter clean = settledAt(config, sensors, start);
+    for (int i = 0; i < 400; i++)
+        clean.step({}, readingsAt(start, sensors), 0.05f);
+    const double baselineSigma = std::sqrt(clean.covariance()[0][0]);
+
+    // a robot beside the right sensor (short) and a gap in front of the front
+    // sensor (long) are on different axes: not a pose shift
+    ekf::Filter filter = settledAt(config, sensors, start);
+    int reacquisitions = 0;
+    double worstMove = 0;
+    for (int i = 0; i < 400; i++) {
+        std::vector<Observation> readings = readingsAt(start, sensors);
+        readings[1].range -= 10;
+        readings[0].range += 10;
+        reacquisitions += filter.step({}, readings, 0.05f).reacquiring;
+        worstMove =
+            std::fmax(worstMove, std::hypot(filter.pose().x - start.x, filter.pose().y - start.y));
+    }
+    const double sigma = std::sqrt(filter.covariance()[0][0]);
+    std::cout << "  short right + long front: " << reacquisitions << " reacquisitions, worst move "
+              << worstMove << " in, sigmaX " << sigma << " (baseline " << baselineSigma << ")\n";
+    check(reacquisitions == 0, "short and long readings on different axes do not re-acquire");
+    check(worstMove < 0.5,
+          "unrelated readings do not move the estimate (worst " + std::to_string(worstMove) + " in)");
+    check(sigma < baselineSigma + 0.1,
+          "unrelated readings do not inflate the uncertainty (sigmaX " + std::to_string(sigma) + ")");
+
+    // facing sensors that disagree about the shift: an obstacle shortens the
+    // right reading by 10 in while the left reads 3 in long. A real shift
+    // would change both by the same amount. A precise sensor model makes 3 in
+    // an outlier on its own
+    ekf::Config precise;
+    precise.rangeSigmaFraction = 0.005f;
+    precise.rangeSigmaMinimum = 0.3f;
+    ekf::Filter mismatched = settledAt(precise, sensors, start);
+    reacquisitions = 0;
+    worstMove = 0;
+    for (int i = 0; i < 200; i++) {
+        std::vector<Observation> readings = readingsAt(start, sensors);
+        readings[1].range -= 10;
+        readings[3].range += 3;
+        reacquisitions += mismatched.step({}, readings, 0.05f).reacquiring;
+        worstMove = std::fmax(
+            worstMove, std::hypot(mismatched.pose().x - start.x, mismatched.pose().y - start.y));
+        if (i == 0)
+            check(mismatched.observationResults()[3].rejection == ObservationRejection::RESIDUAL_GATE,
+                  "the 3 in long reading is gated");
+    }
+    check(reacquisitions == 0, "facing readings with mismatched shifts do not re-acquire");
+    check(worstMove < 0.5, "mismatched facing readings do not move the estimate (worst " +
+                               std::to_string(worstMove) + " in)");
+
+    // facing sensors that are both long, or both short, are not a shift
+    for (const float change : {10.0f, -10.0f}) {
+        ekf::Filter both = settledAt(config, sensors, start);
+        reacquisitions = 0;
+        worstMove = 0;
+        for (int i = 0; i < 200; i++) {
+            std::vector<Observation> readings = readingsAt(start, sensors);
+            readings[1].range += change;
+            readings[3].range += change;
+            reacquisitions += both.step({}, readings, 0.05f).reacquiring;
+            worstMove =
+                std::fmax(worstMove, std::hypot(both.pose().x - start.x, both.pose().y - start.y));
+        }
+        const std::string which = change > 0 ? "both long" : "both short";
+        check(reacquisitions == 0, "facing sensors reading " + which + " do not re-acquire");
+        check(worstMove < 0.5, "facing sensors reading " + which + " do not move the estimate");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -410,6 +576,8 @@ int main() {
     testHeading();
     testLatencyNoise();
     testRecovery();
+    testRecoveryBeyondTheGate();
+    testRecoveryIgnoresUnrelatedReadings();
     testCovarianceHealth();
 
     if (failures != 0) {
