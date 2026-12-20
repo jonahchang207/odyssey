@@ -92,6 +92,7 @@ nav:
   - How It Works:
       - The Odometry Math: explanation/odometry-math.md
       - Monte Carlo Localization: explanation/monte-carlo-localization.md
+      - Kalman Filter Localization: explanation/kalman-filter.md
   - API Reference:
       - Chassis: api/chassis.md
       - Odometry: api/odometry.md

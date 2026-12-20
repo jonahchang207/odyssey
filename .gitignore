@@ -30,3 +30,4 @@ Thumbs.db
 tests/mcl_tests
 tests/odometry_tests
 tests/mcl_benchmark
+tests/ekf_tests

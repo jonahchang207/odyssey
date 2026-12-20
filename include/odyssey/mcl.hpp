@@ -117,7 +117,11 @@ enum class ObservationRejection {
     LOW_CONFIDENCE,
     NO_MAP_INTERSECTION,
     EXPECTED_OUT_OF_RANGE,
-    RESIDUAL_GATE
+    RESIDUAL_GATE,
+    /** the ray meets the wall too far from perpendicular (Kalman filter) */
+    OBLIQUE_INCIDENCE,
+    /** the ray lands too close to the end of a wall (Kalman filter) */
+    NEAR_CORNER
 };
 
 struct ObservationResult {
