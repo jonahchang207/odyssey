@@ -61,6 +61,14 @@ std::uint32_t previousUpdateMs = 0;
 
 bool usingKalman() { return serviceConfig.estimator == LocalizationEstimator::KALMAN; }
 
+/**
+ * The angular-spread gate guards heading corrections. A Kalman filter that
+ * leaves heading to odometry never changes it, and already folds heading
+ * uncertainty into its position covariance, so gating on it there would only
+ * switch corrections off as the IMU's uncertainty grows over a session.
+ */
+bool headingSpreadGated() { return !usingKalman() || serviceConfig.kalman.correctHeading; }
+
 EstimatorStep stepEstimator(const mcl::OdometryDelta &delta, float dtSeconds) {
     EstimatorStep step;
     if (usingKalman()) {
@@ -99,7 +107,7 @@ bool confidentEstimate(const EstimatorStep &step) {
     return step.finite && step.validSensorCount >= gates.minimumValidSensors && samplesHealthy &&
            std::sqrt(step.estimate.varianceX) <= gates.maximumSigmaX &&
            std::sqrt(step.estimate.varianceY) <= gates.maximumSigmaY &&
-           step.estimate.sigmaTheta <= gates.maximumSigmaTheta;
+           (!headingSpreadGated() || step.estimate.sigmaTheta <= gates.maximumSigmaTheta);
 }
 
 Pose convertPose(Pose pose, bool radians) {
@@ -166,7 +174,7 @@ CorrectionRejection evaluateCorrection(const EstimatorStep &step, const mcl::Odo
     if (std::sqrt(step.estimate.varianceX) > gates.maximumSigmaX ||
         std::sqrt(step.estimate.varianceY) > gates.maximumSigmaY)
         return CorrectionRejection::EXCESSIVE_POSITION_SPREAD;
-    if (step.estimate.sigmaTheta > gates.maximumSigmaTheta)
+    if (headingSpreadGated() && step.estimate.sigmaTheta > gates.maximumSigmaTheta)
         return CorrectionRejection::EXCESSIVE_ANGULAR_SPREAD;
 
     const Pose currentOutput = applyCorrection(rawPose, correction);

@@ -217,6 +217,14 @@ stays in the state and in $P$, so its uncertainty still widens $S$ and
 down-weights oblique or far readings; only its value is left to odometry.
 Because the Joseph form holds for any gain, $P$ stays exact.
 
+Since nothing shrinks it in this mode, heading uncertainty grows with turning
+and time, as an IMU's real error does: past 0.12 rad after about 2.6 minutes
+of nonstop 3 rad/s turning. That growth correctly widens $S$ and the position
+covariance, but the heading itself never changes, so the angular-spread
+correction gate (`correction.maximumSigmaTheta`) applies only when
+`correctHeading` is on. The position-spread gates still guard every
+correction.
+
 ### Re-acquisition after a collision
 
 A hard shove can move the robot further than the gate allows while $P$ is

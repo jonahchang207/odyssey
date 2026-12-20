@@ -63,6 +63,10 @@ struct CorrectionConfig {
     float minimumEffectiveSampleSizeRatio = 0.10f;
     float maximumSigmaX = 3.0f;
     float maximumSigmaY = 3.0f;
+    /**
+     * angular spread limit, radians. Not applied to a Kalman filter that
+     * leaves heading to odometry (ekf::Config::correctHeading = false)
+     */
     float maximumSigmaTheta = 0.12f;
     float maximumTranslationCorrection = 8.0f;
     float maximumHeadingCorrection = 0.175f;
