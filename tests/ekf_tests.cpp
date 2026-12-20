@@ -40,13 +40,13 @@ std::vector<SensorModel> fourSensors() {
     sensors[0].yaw = 0;
     sensors[1].offsetX = 6;
     sensors[1].offsetY = -1;
-    sensors[1].yaw = -kPi / 2;
+    sensors[1].yaw = 90;
     sensors[2].offsetX = -2;
     sensors[2].offsetY = -6;
-    sensors[2].yaw = kPi;
+    sensors[2].yaw = 180;
     sensors[3].offsetX = -6;
     sensors[3].offsetY = 2;
-    sensors[3].yaw = kPi / 2;
+    sensors[3].yaw = -90;
     return sensors;
 }
 
@@ -75,7 +75,18 @@ Pose compose(const Pose &pose, const OdometryDelta &delta) {
 
 void testJacobian() {
     // analytic derivatives against central differences of the raycast
-    const std::vector<SensorModel> sensors = fourSensors();
+    std::vector<SensorModel> sensors = fourSensors();
+    // oblique mounts, so the yaw conversion shows in the theta derivative
+    SensorModel frontRight;
+    frontRight.offsetX = 3;
+    frontRight.offsetY = 4;
+    frontRight.yaw = 35;
+    sensors.push_back(frontRight);
+    SensorModel backLeft;
+    backLeft.offsetX = -4;
+    backLeft.offsetY = -2;
+    backLeft.yaw = -140;
+    sensors.push_back(backLeft);
     const Pose poses[] = {Pose(0, 0, 0.3f), Pose(20, -35, 1.9f), Pose(-40, 25, -2.6f),
                           Pose(55, 50, 0.8f), Pose(-10, -60, 4.0f)};
     int compared = 0;
@@ -100,7 +111,7 @@ void testJacobian() {
             compared++;
         }
     }
-    check(compared >= 12, "jacobian compared across enough poses and sensors");
+    check(compared >= 15, "jacobian compared across enough poses and sensors");
 
     SensorModel forward;
     const ekf::RangeModel straight = ekf::linearizeRange(Pose(0, 0, 0), forward, kField);
@@ -108,6 +119,67 @@ void testJacobian() {
     near(straight.jacobian[1], 0, 1e-6, "sliding along a wall leaves the range alone");
     near(straight.cosIncidence, 1, 1e-6, "head-on incidence");
     near(straight.distanceToSegmentEnd, 70.2, 1e-3, "hit at the middle of the wall");
+}
+
+void testSensorYawConvention() {
+    // an asymmetric box around the origin, so every wall has its own distance
+    const FieldModel box = FieldModel::rectangle(-30, 10, -20, 5);
+    // facing compass 0 (+y) is math theta pi / 2
+    const Pose facingForward(0, 0, kPi / 2);
+    SensorModel sensor;
+    sensor.yaw = 90;
+    const ekf::RangeModel right = ekf::linearizeRange(facingForward, sensor, box);
+    near(right.hit.range, 10, 1e-4, "yaw 90 hits the right (+x) wall");
+    near(right.jacobian[0], -1, 1e-6, "moving right shortens a right sensor's range");
+    sensor.yaw = -90;
+    const ekf::RangeModel left = ekf::linearizeRange(facingForward, sensor, box);
+    near(left.hit.range, 30, 1e-4, "yaw -90 hits the left (-x) wall");
+    near(left.jacobian[0], 1, 1e-6, "moving right lengthens a left sensor's range");
+}
+
+void testConfigUnits() {
+    // config() hands back the degrees the user passed
+    ekf::Config config;
+    config.initialSigmaTheta = 5;
+    config.headingRandomWalk = 6;
+    config.maximumIncidenceAngle = 30;
+    config.motionNoise = {0.03f, 0.1f, 0.02f, 3};
+    const ekf::Filter filter(config, kField, {});
+    check(filter.config().initialSigmaTheta == 5 && filter.config().headingRandomWalk == 6 &&
+              filter.config().maximumIncidenceAngle == 30 &&
+              filter.config().motionNoise.translationFromRotation == 0.1f &&
+              filter.config().motionNoise.rotationFromTranslation == 3,
+          "config() returns the configured degrees unchanged");
+    near(filter.covariance()[2][2], std::pow(5 * kPi / 180, 2), 1e-6,
+         "initial heading sigma is in degrees");
+
+    // heading noise per inch translated and per second are degrees
+    config.motionNoise = {0, 0, 0, 10};
+    config.positionRandomWalk = 0;
+    config.initialSigmaTheta = 0;
+    config.headingRandomWalk = 0;
+    ekf::Filter driven(config, kField, {});
+    driven.initialize(Pose(0, 0, 0));
+    driven.step({5, 0, 0}, {}, 0.05f);
+    near(driven.covariance()[2][2], std::pow(50 * kPi / 180, 2), 1e-4,
+         "heading noise per inch translated is in degrees");
+
+    config.motionNoise = {0, 0, 0, 0};
+    config.headingRandomWalk = 6;
+    ekf::Filter walking(config, kField, {});
+    walking.initialize(Pose(0, 0, 0));
+    walking.step({}, {}, 4.0f);
+    near(walking.covariance()[2][2], std::pow(6 * kPi / 180, 2) * 4, 1e-6,
+         "heading random walk is in degrees per sqrt(second)");
+
+    // position noise per degree rotated is inches
+    config.headingRandomWalk = 0;
+    config.motionNoise = {0, 0.1f, 0, 0};
+    ekf::Filter swung(config, kField, {});
+    swung.initialize(Pose(0, 0, 0));
+    swung.step({0, 0, kPi / 2}, {}, 0.05f);
+    // the initial 1 in sigma plus 9 in (0.1 in/deg * 90 deg) of noise
+    near(swung.covariance()[0][0], 1 + 81, 1e-3, "position noise per degree rotated is in inches");
 }
 
 void testPrediction() {
@@ -131,7 +203,7 @@ void testPrediction() {
     swing.positionRandomWalk = 0;
     swing.headingRandomWalk = 0;
     swing.initialSigmaX = swing.initialSigmaY = 0.1f;
-    swing.initialSigmaTheta = 0.05f;
+    swing.initialSigmaTheta = 0.05f * 180 / kPi; // 0.05 rad
     ekf::Filter swinging(swing, kField, {});
     swinging.initialize(Pose(0, 0, 0));
     swinging.step({48, 0, 0}, {}, 0.5f);
@@ -242,7 +314,7 @@ void testGates() {
 
     // 50 degrees off the right wall's normal, 31 in away
     SensorModel angled;
-    angled.yaw = 50 * kPi / 180;
+    angled.yaw = -50; // 50 degrees counterclockwise, into the right wall
     const Pose nearRightWall(50, 0, 0);
     ekf::Filter oblique(ekf::Config{}, kField, {angled});
     oblique.initialize(nearRightWall);
@@ -250,6 +322,24 @@ void testGates() {
                  0.05f);
     check(oblique.observationResults()[0].rejection == ObservationRejection::OBLIQUE_INCIDENCE,
           "oblique ray rejected");
+
+    // the incidence limit is in degrees: 35 off the wall's normal fails a 30
+    // degree limit and 25 passes it
+    ekf::Config strict;
+    strict.maximumIncidenceAngle = 30;
+    for (const float incidence : {35.0f, 25.0f}) {
+        SensorModel tilted;
+        tilted.yaw = -incidence; // counterclockwise toward the right wall
+        const Pose aimed(50, 0, 0);
+        ekf::Filter tiltedFilter(strict, kField, {tilted});
+        tiltedFilter.initialize(aimed);
+        tiltedFilter.step({}, {{0, static_cast<float>(expectedRange(aimed, tilted, kField)), 63}},
+                          0.05f);
+        const ObservationRejection verdict = tiltedFilter.observationResults()[0].rejection;
+        check(incidence > 30 ? verdict == ObservationRejection::OBLIQUE_INCIDENCE
+                             : verdict == ObservationRejection::NONE,
+              "incidence " + std::to_string(incidence) + " against a 30 degree limit");
+    }
 
     // a ray landing 1" from a corner
     SensorModel forward;
@@ -280,7 +370,7 @@ void testHeading() {
     const Pose wrongHeading(0, 55, kPi / 2 + 0.05f);
 
     ekf::Config fixedConfig;
-    fixedConfig.initialSigmaTheta = 0.08f;
+    fixedConfig.initialSigmaTheta = 0.08f * 180 / kPi; // 0.08 rad
     ekf::Filter fixed(fixedConfig, kField, pair);
     fixed.initialize(wrongHeading);
     for (int i = 0; i < 30; i++)
@@ -578,7 +668,7 @@ FieldModel withBottomWall(const std::vector<Segment> &pieces) {
 /** why a sensor aimed down at the bottom wall from (x, 0) is or is not fused */
 ObservationRejection downwardRejection(const FieldModel &field, float x, float *distance) {
     SensorModel down;
-    down.yaw = -kPi / 2;
+    down.yaw = 90;
     const Pose pose(x, 0, 0);
     if (distance != nullptr)
         *distance = ekf::linearizeRange(pose, down, field).distanceToSegmentEnd;
@@ -657,6 +747,8 @@ void testCornerMargin() {
 
 int main() {
     testJacobian();
+    testSensorYawConvention();
+    testConfigUnits();
     testPrediction();
     testConvergence();
     testTracksThroughOdometryDrift();

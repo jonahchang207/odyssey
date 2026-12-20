@@ -381,4 +381,15 @@ void View::drawAutons(Framebuffer& buffer, const Snapshot& snapshot) const {
     centeredText(buffer, left, width, kAutonTop + 40, kFontSmall, kMuted, snapshot.autonDescription);
 }
 
+std::string directionLabel(float yaw) {
+    // wrap to (-180, 180]
+    float wrapped = std::fmod(yaw, 360.0f);
+    if (wrapped <= -180.0f) wrapped += 360.0f;
+    else if (wrapped > 180.0f) wrapped -= 360.0f;
+    if (std::fabs(wrapped) < 45.0f) return "FRONT";
+    if (wrapped >= 45.0f && wrapped < 135.0f) return "RIGHT";
+    if (wrapped <= -45.0f && wrapped > -135.0f) return "LEFT";
+    return "BACK";
+}
+
 } // namespace odyssey::dashboard

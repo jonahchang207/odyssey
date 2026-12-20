@@ -121,4 +121,11 @@ std::string formatTenths(float value);
 /** Wrap compass degrees to [0, 360) after rounding to tenths. */
 float wrapHeading(float degrees);
 
+/**
+ * Name a sensor by the way it faces, from its yaw (compass degrees clockwise
+ * from robot forward): FRONT within 45 degrees of forward, RIGHT from 45 up
+ * to 135, LEFT from -135 (exclusive) to -45, and BACK otherwise.
+ */
+std::string directionLabel(float yaw);
+
 } // namespace odyssey::dashboard

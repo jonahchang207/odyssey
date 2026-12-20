@@ -9,27 +9,35 @@
 
 namespace odyssey::ekf {
 
-/** Covariance of the (x, y, theta) state, in inches and radians. */
+/**
+ * Units. Configuration angles (sigmas, the incidence limit) are in degrees,
+ * like the rest of the user-facing API. The filter state, its covariance and
+ * the Pose given to linearizeRange are in inches and math-frame radians
+ * (0 = +x, counterclockwise positive), the same as getPose(true). The filter
+ * converts its configuration once, when it is constructed.
+ */
+
+/** Covariance of the (x, y, theta) state, in inches and math radians. */
 using Covariance = std::array<std::array<double, 3>, 3>;
 
 /**
- * Extended Kalman filter parameters. Distances are inches, angles radians,
+ * Extended Kalman filter parameters. Distances are inches, angles degrees,
  * and every sigma is one standard deviation.
  */
 struct Config {
     float initialSigmaX = 1.0f;
     float initialSigmaY = 1.0f;
-    float initialSigmaTheta = 0.035f;
+    float initialSigmaTheta = 2.0f;
     /**
      * Odometry error per update, scaled by how far the robot moved. Tighter
      * than the particle filter's defaults, which are widened to keep
      * particles diverse
      */
-    mcl::MotionNoise motionNoise{0.02f, 0.05f, 0.01f, 0.0005f};
+    mcl::MotionNoise motionNoise{0.02f, 0.000873f, 0.01f, 0.0286f};
     /** position uncertainty added per sqrt(second), even when stopped (bumps) */
     float positionRandomWalk = 0.2f;
-    /** heading uncertainty added per sqrt(second) (IMU drift) */
-    float headingRandomWalk = 0.002f;
+    /** heading uncertainty added per sqrt(second), degrees (IMU drift) */
+    float headingRandomWalk = 0.115f;
     /** range noise floor. V5 Distance Sensor: about +/-15 mm below 200 mm */
     float rangeSigmaMinimum = 0.6f;
     /** range noise as a fraction of the range. V5: about 5% above 200 mm */
@@ -47,8 +55,8 @@ struct Config {
     float innovationGate = 6.63f;
     /** reject a reading this far from the expected range, whatever the uncertainty */
     float maximumResidual = 12.0f;
-    /** reject rays that meet the wall more than this far from perpendicular */
-    float maximumIncidenceAngle = 0.785f;
+    /** reject rays that meet the wall more than this far from perpendicular, degrees */
+    float maximumIncidenceAngle = 45.0f;
     /**
      * reject rays landing within this distance of a corner, where a small
      * pose error changes which wall the ray hits. Collinear segments that
@@ -99,7 +107,10 @@ struct RangeModel {
     float distanceToSegmentEnd = 0;
 };
 
-/** Linearize one sensor's expected range against the map at a pose. */
+/**
+ * Linearize one sensor's expected range against the map at a pose (math
+ * radians). The Jacobian's theta entry is per radian.
+ */
 RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
                           const mcl::FieldModel &field);
 
@@ -142,10 +153,17 @@ class Filter {
     const Covariance &covariance() const;
     mcl::Estimate estimate() const;
     const std::vector<mcl::ObservationResult> &observationResults() const;
+    /** The configuration as given, in degrees. */
     const Config &config() const;
 
     private:
     Config config_;
+    /** config_'s angles converted to the radians the math uses */
+    double initialSigmaThetaRadians_ = 0;
+    double headingRandomWalkRadians_ = 0;
+    double maximumIncidenceAngleRadians_ = 0;
+    double translationFromRotationPerRadian_ = 0;
+    double rotationFromTranslationRadians_ = 0;
     mcl::FieldModel field_;
     std::vector<mcl::SensorModel> sensors_;
     Pose state_;

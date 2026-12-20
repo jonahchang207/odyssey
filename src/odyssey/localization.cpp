@@ -108,7 +108,7 @@ bool confidentEstimate(const EstimatorStep &step) {
     return step.finite && step.validSensorCount >= gates.minimumValidSensors && samplesHealthy &&
            std::sqrt(step.estimate.varianceX) <= gates.maximumSigmaX &&
            std::sqrt(step.estimate.varianceY) <= gates.maximumSigmaY &&
-           (!headingSpreadGated() || step.estimate.sigmaTheta <= gates.maximumSigmaTheta);
+           (!headingSpreadGated() || step.estimate.sigmaTheta <= degToRad(gates.maximumSigmaTheta));
 }
 
 Pose convertPose(Pose pose, bool radians) {
@@ -175,18 +175,18 @@ CorrectionRejection evaluateCorrection(const EstimatorStep &step, const mcl::Odo
     if (std::sqrt(step.estimate.varianceX) > gates.maximumSigmaX ||
         std::sqrt(step.estimate.varianceY) > gates.maximumSigmaY)
         return CorrectionRejection::EXCESSIVE_POSITION_SPREAD;
-    if (headingSpreadGated() && step.estimate.sigmaTheta > gates.maximumSigmaTheta)
+    if (headingSpreadGated() && step.estimate.sigmaTheta > degToRad(gates.maximumSigmaTheta))
         return CorrectionRejection::EXCESSIVE_ANGULAR_SPREAD;
 
     const Pose currentOutput = applyCorrection(rawPose, correction);
     if (currentOutput.distance(localizedPose) > gates.maximumTranslationCorrection)
         return CorrectionRejection::EXCESSIVE_TRANSLATION_CORRECTION;
     if (std::fabs(mcl::shortestAngleDifference(localizedPose.theta, currentOutput.theta)) >
-        gates.maximumHeadingCorrection)
+        degToRad(gates.maximumHeadingCorrection))
         return CorrectionRejection::EXCESSIVE_HEADING_CORRECTION;
     if (gates.requireStationary &&
         (std::hypot(delta.forward, delta.rightward) > gates.stationaryTranslationThreshold ||
-         std::fabs(delta.theta) > gates.stationaryRotationThreshold))
+         std::fabs(delta.theta) > degToRad(gates.stationaryRotationThreshold)))
         return CorrectionRejection::ROBOT_MOVING;
     return CorrectionRejection::NONE;
 }
@@ -203,10 +203,9 @@ void updateCorrection(const Pose &rawPose, const Pose &localizedPose) {
                        currentOutput.theta);
     const float headingError =
         mcl::shortestAngleDifference(localizedPose.theta, currentOutput.theta);
+    const float maximumHeadingStep = degToRad(std::fabs(serviceConfig.correction.maximumHeadingStep));
     boundedOutput.theta = mcl::wrapAngle(
-        currentOutput.theta + std::clamp(headingError,
-                                         -std::fabs(serviceConfig.correction.maximumHeadingStep),
-                                         std::fabs(serviceConfig.correction.maximumHeadingStep)));
+        currentOutput.theta + std::clamp(headingError, -maximumHeadingStep, maximumHeadingStep));
     correction = correctionFor(rawPose, boundedOutput);
 }
 
@@ -244,7 +243,7 @@ void localizationUpdate() {
         dtSeconds = 0;
         forcedRejection = CorrectionRejection::ODOMETRY_RESET;
     } else if (std::hypot(delta.forward, delta.rightward) > serviceConfig.maximumOdometryDelta ||
-               std::fabs(delta.theta) > serviceConfig.maximumOdometryRotationDelta) {
+               std::fabs(delta.theta) > degToRad(serviceConfig.maximumOdometryRotationDelta)) {
         initializeAtOdometry(odometry);
         delta = {};
         dtSeconds = 0;
@@ -545,6 +544,13 @@ LocalizationStatus getLocalizationStatus() {
     LocalizationStatus snapshot = latestStatus;
     statusMutex.give();
     snapshot.mode = activeMode.load();
+    // the service works in math radians; the status reports compass degrees
+    snapshot.odometryPose = convertPose(snapshot.odometryPose, false);
+    snapshot.localizedPose = convertPose(snapshot.localizedPose, false);
+    snapshot.outputPose = convertPose(snapshot.outputPose, false);
+    // a clockwise-positive difference is the negative of the math-frame one
+    snapshot.odometryToLocalizedHeading = -radToDeg(snapshot.odometryToLocalizedHeading);
+    snapshot.sigmaTheta = radToDeg(snapshot.sigmaTheta);
     return snapshot;
 }
 

@@ -396,6 +396,25 @@ void testCustomField() {
 
 } // namespace
 
+void testDirectionLabel() {
+    // sensor yaw is compass degrees clockwise from forward
+    check(directionLabel(0) == "FRONT", "yaw 0 is FRONT");
+    check(directionLabel(44.9f) == "FRONT" && directionLabel(-44.9f) == "FRONT", "just inside 45 is FRONT");
+    check(directionLabel(45) == "RIGHT", "yaw 45 is RIGHT");
+    check(directionLabel(90) == "RIGHT", "yaw 90 is RIGHT");
+    check(directionLabel(134.9f) == "RIGHT", "just under 135 is RIGHT");
+    check(directionLabel(135) == "BACK", "yaw 135 is BACK");
+    check(directionLabel(180) == "BACK" && directionLabel(-180) == "BACK", "yaw 180 is BACK");
+    check(directionLabel(-135) == "BACK", "yaw -135 is BACK");
+    check(directionLabel(-134.9f) == "LEFT", "just over -135 is LEFT");
+    check(directionLabel(-90) == "LEFT", "yaw -90 is LEFT");
+    check(directionLabel(-45) == "LEFT", "yaw -45 is LEFT");
+    check(directionLabel(-44.9f) == "FRONT", "just under -45 is FRONT");
+    check(directionLabel(270) == "LEFT", "yaw 270 is LEFT");
+    check(directionLabel(360) == "FRONT" && directionLabel(-270) == "RIGHT", "yaws wrap");
+    check(directionLabel(std::numeric_limits<float>::quiet_NaN()) == "BACK", "a NaN yaw does not crash");
+}
+
 int main() {
     testRectanglesAndClipping();
     testDegenerateRectangles();
@@ -411,6 +430,7 @@ int main() {
     testFormatting();
     testBattery();
     testCustomField();
+    testDirectionLabel();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";

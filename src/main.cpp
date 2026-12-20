@@ -151,7 +151,7 @@ void initialize() {
 
     // optional: the Kalman filter pulls odometry drift back toward the field
     // walls. Measure each sensor's mount from the tracking center: offsetX
-    // right, offsetY forward, yaw counterclockwise from forward (radians).
+    // right, offsetY forward, yaw in compass degrees, clockwise from forward.
     // The default map is the inside walls with (0, 0) at the field center, so
     // setPose must use those field coordinates once localization corrects.
     odyssey::LocalizationConfig localization;
@@ -159,9 +159,9 @@ void initialize() {
     localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
     localization.distanceSensors = {
         {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
-        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = -M_PI_2}},
-        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = M_PI}},
-        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = M_PI_2}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = 90}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = 180}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = -90}},
     };
     localization.telemetryEnabled = true; // lets the dashboard show each reading's verdict
     if (odyssey::configureLocalization(localization)) odyssey::startLocalization();

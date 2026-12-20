@@ -87,12 +87,15 @@ V5 Distance Sensors -> validity/confidence gates -> wall raycasts
 raw odometry + trusted MCL estimate -> bounded field-to-odometry transform
 ```
 
-All filter math uses inches and standard math radians: `0` points along field
-`+X` and positive rotation is counterclockwise. Public pose calls default to
-Odyssey compass degrees: `0` points along `+Y` and positive rotation is
-clockwise. A sensor mount uses `offsetX` positive to the robot's right,
-`offsetY` positive forward, and `yaw` positive counterclockwise from forward.
-The ray starts at the transformed sensor origin, not the robot center.
+Configuration angles are degrees, like the rest of the public API: `0` points
+along `+Y` and positive rotation is clockwise. The filter converts them once
+and does its math in inches and standard math radians (`0` points along field
+`+X`, positive rotation counterclockwise), and its particles and estimate
+(`mcl::Particle`, `mcl::Estimate`) stay in those radians. A sensor mount uses
+`offsetX` positive to the robot's right, `offsetY` positive forward, and `yaw`
+in compass degrees clockwise from forward: front `0`, right `90`, back `180`,
+left `-90`. The ray starts at the transformed sensor origin, not the robot
+center.
 
 ## Algorithms
 
@@ -143,9 +146,9 @@ void initialize() {
         -70.2, 70.2, -70.2, 70.2);
     localization.distanceSensors = {
         {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
-        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = -M_PI_2}},
-        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = M_PI}},
-        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = M_PI_2}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = 90}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = 180}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = -90}},
     };
     localization.telemetryEnabled = true;
 
@@ -161,15 +164,15 @@ Important conservative defaults:
 | `particleCount` | 500 | fixed particles allocated at configuration |
 | `updatePeriodMs` | 50 | 20 Hz localization task |
 | initial X/Y sigma | 1.0 | inches |
-| initial heading sigma | 0.035 | radians (about 2°) |
+| initial heading sigma | 2 | degrees |
 | `sigmaHit` | 2.5 | inches; intentionally wider than ideal bench precision |
 | hit/random mixture | 0.90 / 0.10 | modeled wall / outlier |
 | trusted residual | 18 | inches; pre-weight gate |
 | minimum valid sensors | 2 | filter acceptance gate |
 | ESS resample ratio | 0.50 | resample below `0.5 * N` |
-| maximum correction | 8 / 0.175 | inches / radians (about 10°) |
+| maximum correction | 8 / 10 | inches / degrees |
 | stable updates | 3 | consecutive gated estimates |
-| correction step | 0.5 / 0.0175 | inches / radians per update |
+| correction step | 0.5 / 1 | inches / degrees per update |
 | correction hold | 0 | ms before an unrefreshed correction expires; 0 holds it until a pose reset |
 
 These are safe starting points, not final robot tuning. In particular, measure
@@ -219,11 +222,12 @@ g++ -std=c++17 -O2 -Iinclude \
 
 Input rows are `timestamp_ms, odom_x, odom_y, compass_heading_deg`, followed by
 `range_inches, confidence` for every configured sensor. Mount arguments are
-`right_offset:forward_offset:yaw_degrees[:minimum:maximum:minimum_confidence]`:
+`right_offset:forward_offset:yaw_degrees[:minimum:maximum:minimum_confidence]`,
+where the yaw is in degrees clockwise from forward, as in `SensorModel::yaw`:
 
 ```sh
 ./mcl_replay trace.csv -70.2 70.2 -70.2 70.2 \
-  0:6:0 6:0:-90 0:-6:180 -6:0:90 > replay-output.csv
+  0:6:0 6:0:90 0:-6:180 -6:0:-90 > replay-output.csv
 ```
 
 ## Physical validation

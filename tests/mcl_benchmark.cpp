@@ -8,18 +8,17 @@
 #include "odyssey/mcl.hpp"
 
 int main() {
-    constexpr float pi = 3.14159265358979323846f;
     odyssey::mcl::Config config;
     config.particleCount = 500;
     config.randomSeed = 42;
     config.initialSigmaX = 2;
     config.initialSigmaY = 2;
-    config.initialSigmaTheta = 0.05f;
+    config.initialSigmaTheta = 2.9f;
 
     std::vector<odyssey::mcl::SensorModel> sensors(4);
-    sensors[1].yaw = pi / 2;
-    sensors[2].yaw = pi;
-    sensors[3].yaw = -pi / 2;
+    sensors[1].yaw = -90;
+    sensors[2].yaw = 180;
+    sensors[3].yaw = 90;
     odyssey::mcl::Filter filter(
         config, odyssey::mcl::FieldModel::rectangle(-70.2f, 70.2f, -70.2f, 70.2f), sensors);
     filter.initialize(odyssey::Pose(0, 0, 0));

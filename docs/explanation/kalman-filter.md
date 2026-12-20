@@ -46,9 +46,9 @@ void initialize() {
     localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
     localization.distanceSensors = {
         {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
-        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = -M_PI_2}},
-        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = M_PI}},
-        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = M_PI_2}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = 90}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = 180}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = -90}},
     };
     if (odyssey::configureLocalization(localization))
         odyssey::startLocalization();
@@ -56,8 +56,8 @@ void initialize() {
 ```
 
 Each mount is measured from the tracking center: `offsetX` to the right,
-`offsetY` forward (inches), and `yaw` counterclockwise from straight ahead
-(radians). Measure them carefully; a mount that is off by half an inch puts
+`offsetY` forward (inches), and `yaw` clockwise from straight ahead in compass
+degrees (front `0`, right `90`, back `180`, left `-90`). Measure them carefully; a mount that is off by half an inch puts
 the same error into every correction from that sensor.
 
 !!! warning "Use field coordinates"
@@ -120,7 +120,9 @@ and the hardware checks).
 
 ## The filter
 
-All filter math uses inches and standard math radians.
+Configuration angles are degrees, like the rest of the public API. The
+filter converts them once, and all of its math uses inches and standard math
+radians (`ekf::Filter::pose()` and the covariance are in radians too).
 
 ### State
 
@@ -154,8 +156,9 @@ accepted.
 
 ### Measurement model
 
-A sensor at robot-frame offset $(o_x, o_y)$ (right, forward) with yaw $\psi$
-has its ray origin $\mathbf{o}$ and unit direction $\mathbf{d}$:
+A sensor at robot-frame offset $(o_x, o_y)$ (right, forward) with math-frame
+yaw offset $\psi$ (counterclockwise radians, which is the configured `yaw`
+negated and converted: a sensor at `yaw = 90` has $\psi = -\pi/2$) has its ray origin $\mathbf{o}$ and unit direction $\mathbf{d}$:
 
 $$\mathbf{o} = \begin{pmatrix} x + o_y\cos\theta + o_x\sin\theta \\ y + o_y\sin\theta - o_x\cos\theta \end{pmatrix},
 \qquad \mathbf{d} = \begin{pmatrix}\cos(\theta+\psi) \\ \sin(\theta+\psi)\end{pmatrix}$$
@@ -223,7 +226,7 @@ down-weights oblique or far readings; only its value is left to odometry.
 Because the Joseph form holds for any gain, $P$ stays exact.
 
 Since nothing shrinks it in this mode, heading uncertainty grows with turning
-and time, as an IMU's real error does: past 0.12 rad after about 2.6 minutes
+and time, as an IMU's real error does: past 7° after about 2.6 minutes
 of nonstop 3 rad/s turning. That growth correctly widens $S$ and the position
 covariance, but the heading itself never changes, so the angular-spread
 correction gate (`correction.maximumSigmaTheta`) applies only when
@@ -271,16 +274,16 @@ the driving pose.
 
 | Parameter | Default | Meaning |
 | --- | ---: | --- |
-| `initialSigmaX` / `Y` / `Theta` | 1.0 / 1.0 / 0.035 | in, in, rad at `setPose` |
-| `motionNoise` | 0.02, 0.05, 0.01, 0.0005 | per in, in per rad, per rad, rad per in |
+| `initialSigmaX` / `Y` / `Theta` | 1.0 / 1.0 / 2 | in, in, degrees at `setPose` |
+| `motionNoise` | 0.02, 0.000873, 0.01, 0.0286 | per in, in per degree, per degree, degrees per in |
 | `positionRandomWalk` | 0.2 | in per √s, even when stopped |
-| `headingRandomWalk` | 0.002 | rad per √s |
+| `headingRandomWalk` | 0.115 | degrees per √s |
 | `rangeSigmaMinimum` | 0.6 | in (V5: ±15 mm below 200 mm) |
 | `rangeSigmaFraction` | 0.05 | of range (V5: 5% above 200 mm) |
 | `rangeLatency` | 0.05 | s of sensor latency |
 | `innovationGate` | 6.63 | 99% chi-square, one degree of freedom |
 | `maximumResidual` | 12 | in |
-| `maximumIncidenceAngle` | 0.785 | rad (45°) |
+| `maximumIncidenceAngle` | 45 | degrees |
 | `cornerMargin` | 3 | in |
 | `recoverySteps` | 5 | updates of a consistent facing pair; 0 disables re-acquisition |
 | `correctHeading` | false | walls correct position only |

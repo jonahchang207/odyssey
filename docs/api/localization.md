@@ -18,6 +18,25 @@ so existing configurations keep their behavior.
     filter's estimate and telemetry for comparison. Move to `CORRECTION` only after the
     physical validation sequence consistently improves known-pose results.
 
+!!! warning "Changed in 0.3.0"
+    Every localization angle is now in degrees: sensor `yaw`, the sigmas,
+    tolerances and gates in `mcl::Config`, `ekf::Config`, `mcl::MotionNoise`
+    and `CorrectionConfig`, and the angles in `LocalizationStatus`. Sensor
+    `yaw` is compass degrees clockwise from the robot's forward direction, so
+    the left and right signs flip compared with 0.2.x, which used radians
+    counterclockwise. Update existing mounts:
+
+    | 0.2.x (radians, counterclockwise) | 0.3.0 (degrees, clockwise) |
+    | --- | --- |
+    | `.yaw = M_PI_2` (left) | `.yaw = -90` |
+    | `.yaw = -M_PI_2` (right) | `.yaw = 90` |
+    | `.yaw = M_PI` (back) | `.yaw = 180` |
+    | `.yaw = 0` (front) | `.yaw = 0` |
+
+    Convert angle settings you changed from their defaults the same way
+    (multiply radians by 180 / π). `MotionNoise::translationFromRotation` is
+    now inches per degree and `rotationFromTranslation` is degrees per inch.
+
 ## Lifecycle and pose selection
 
 ```cpp
@@ -49,6 +68,13 @@ generation also protects direct free-function resets.
 `getLocalizationConfig` returns a copy of the active configuration, or
 `std::nullopt` before `configureLocalization` succeeds; the
 [dashboard](dashboard.md) uses it to label, read, and draw each sensor.
+
+`LocalizationStatus` reports angles in degrees: `odometryPose`,
+`localizedPose` and `outputPose` are inches and compass degrees (like
+`getPose(false)`), `sigmaTheta` is the heading's circular standard deviation,
+and `odometryToLocalizedHeading` is the localized heading minus the odometry
+heading in compass degrees, so it is positive when the localized pose points
+clockwise of odometry.
 
 `getOdometryPose` is always raw. `getLocalizedPose` is the filter's estimate.
 `getLocalizationOutputPose` is what `Chassis::getPose` uses: raw in disabled and

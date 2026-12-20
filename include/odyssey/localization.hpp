@@ -65,18 +65,21 @@ struct CorrectionConfig {
     float maximumSigmaX = 3.0f;
     float maximumSigmaY = 3.0f;
     /**
-     * angular spread limit, radians. Not applied to a Kalman filter that
+     * angular spread limit, degrees. Not applied to a Kalman filter that
      * leaves heading to odometry (ekf::Config::correctHeading = false)
      */
-    float maximumSigmaTheta = 0.12f;
+    float maximumSigmaTheta = 7.0f;
     float maximumTranslationCorrection = 8.0f;
-    float maximumHeadingCorrection = 0.175f;
+    /** degrees */
+    float maximumHeadingCorrection = 10.0f;
     std::size_t stableUpdatesRequired = 3;
     bool requireStationary = true;
     float stationaryTranslationThreshold = 0.35f;
-    float stationaryRotationThreshold = 0.035f;
+    /** degrees turned per update */
+    float stationaryRotationThreshold = 2.0f;
     float maximumTranslationStep = 0.5f;
-    float maximumHeadingStep = 0.0175f;
+    /** degrees per update */
+    float maximumHeadingStep = 1.0f;
     /**
      * Drop a correction this long (ms) after the last accepted update and
      * return to raw odometry. 0 (default) holds the last accepted correction
@@ -102,7 +105,8 @@ struct LocalizationConfig {
     std::uint32_t updatePeriodMs = 50;
     /** Reinitialize instead of treating an impossible jump as robot motion. */
     float maximumOdometryDelta = 24.0f;
-    float maximumOdometryRotationDelta = 1.57f;
+    /** degrees turned between updates */
+    float maximumOdometryRotationDelta = 90.0f;
     CorrectionConfig correction;
     /** Retain per-sensor raw/predicted/residual data in the latest status. */
     bool telemetryEnabled = false;
@@ -117,7 +121,10 @@ struct SensorTelemetry {
     mcl::ObservationRejection rejection = mcl::ObservationRejection::NONE;
 };
 
-/** Latest localization snapshot. Poses use inches and math-frame radians. */
+/**
+ * Latest localization snapshot. Poses are inches and compass degrees (0 = +y,
+ * clockwise positive), like getPose(false), and every angle is in degrees.
+ */
 struct LocalizationStatus {
     LocalizationState state = LocalizationState::UNINITIALIZED;
     LocalizationMode mode = LocalizationMode::DISABLED;
@@ -126,9 +133,11 @@ struct LocalizationStatus {
     Pose localizedPose;
     Pose outputPose;
     float odometryToLocalizedDistance = 0;
+    /** localized minus odometry heading, compass degrees: positive when the localized pose is clockwise of odometry */
     float odometryToLocalizedHeading = 0;
     float varianceX = 0;
     float varianceY = 0;
+    /** circular standard deviation of the heading, degrees */
     float sigmaTheta = 0;
     /** particle filter only; 0 for the Kalman filter */
     float effectiveSampleSize = 0;

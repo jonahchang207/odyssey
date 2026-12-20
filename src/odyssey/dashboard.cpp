@@ -240,22 +240,12 @@ const char* rejectionLabel(mcl::ObservationRejection rejection) {
     return "?";
 }
 
-/** name a sensor by the way it faces: FRONT, LEFT, BACK or RIGHT */
-std::string directionLabel(float yaw) {
-    const float wrapped = mcl::wrapAngle(yaw);
-    const float quarter = static_cast<float>(M_PI) / 4;
-    if (std::fabs(wrapped) < quarter) return "FRONT";
-    if (wrapped >= quarter && wrapped < 3 * quarter) return "LEFT";
-    if (wrapped <= -quarter && wrapped > -3 * quarter) return "RIGHT";
-    return "BACK";
-}
-
 void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
                 const LocalizationStatus& status, const Pose& pose) {
     // label by direction, numbering duplicates ("FRONT 1", "FRONT 2")
     std::vector<std::string> labels;
     for (const DistanceSensorConfig& sensor : config.distanceSensors)
-        labels.push_back(directionLabel(sensor.model.yaw));
+        labels.push_back(dashboard::directionLabel(sensor.model.yaw));
     // read through the localization service: it only touches the sensors while
     // it runs, so the devices may be gone once it has been stopped
     std::vector<DistanceReading> readings;
@@ -292,7 +282,7 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
             // the ray from the sensor's mount, in the field frame
             const float cosine = std::cos(pose.theta);
             const float sine = std::sin(pose.theta);
-            const float direction = pose.theta + sensor.model.yaw;
+            const float direction = pose.theta + mcl::sensorYawRadians(sensor.model);
             readout.originX = pose.x + sensor.model.offsetY * cosine + sensor.model.offsetX * sine;
             readout.originY = pose.y + sensor.model.offsetY * sine - sensor.model.offsetX * cosine;
             readout.endX = readout.originX + readout.rangeInches * std::cos(direction);

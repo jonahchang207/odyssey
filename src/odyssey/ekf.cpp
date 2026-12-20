@@ -18,6 +18,9 @@ constexpr double kShiftAgreementSigmas = 3.0;
 /** the shift's normal matrix counts as singular below this fraction of trace^2 (pairs under ~11 degrees apart) */
 constexpr double kSingularFraction = 1.0e-2;
 
+/** configuration angles are degrees; the filter math is radians */
+constexpr double kRadiansPerDegree = 3.14159265358979323846 / 180.0;
+
 double square(double value) { return value * value; }
 
 bool isFinite(const Pose &pose) {
@@ -190,7 +193,7 @@ RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
 
     const double cosTheta = std::cos(pose.theta);
     const double sinTheta = std::sin(pose.theta);
-    const double rayTheta = pose.theta + sensor.yaw;
+    const double rayTheta = pose.theta + mcl::sensorYawRadians(sensor);
     const double directionX = std::cos(rayTheta);
     const double directionY = std::sin(rayTheta);
     const double normalDotDirection = normalX * directionX + normalY * directionY;
@@ -212,7 +215,14 @@ RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
 }
 
 Filter::Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorModel> sensors)
-    : config_(config), field_(std::move(field)), sensors_(std::move(sensors)) {
+    : config_(config), initialSigmaThetaRadians_(config.initialSigmaTheta * kRadiansPerDegree),
+      headingRandomWalkRadians_(config.headingRandomWalk * kRadiansPerDegree),
+      maximumIncidenceAngleRadians_(config.maximumIncidenceAngle * kRadiansPerDegree),
+      translationFromRotationPerRadian_(config.motionNoise.translationFromRotation /
+                                        kRadiansPerDegree),
+      rotationFromTranslationRadians_(config.motionNoise.rotationFromTranslation *
+                                      kRadiansPerDegree),
+      field_(std::move(field)), sensors_(std::move(sensors)) {
     results_.reserve(sensors_.size());
     initialize(Pose());
 }
@@ -221,7 +231,7 @@ void Filter::resetCovariance() {
     covariance_ = {};
     covariance_[0][0] = square(config_.initialSigmaX);
     covariance_[1][1] = square(config_.initialSigmaY);
-    covariance_[2][2] = square(config_.initialSigmaTheta);
+    covariance_[2][2] = square(initialSigmaThetaRadians_);
     stabilize(covariance_);
 }
 
@@ -254,14 +264,14 @@ void Filter::predict(const mcl::OdometryDelta &delta, float dtSeconds) {
     const double translation = std::hypot(delta.forward, delta.rightward);
     const double rotation = std::fabs(delta.theta);
     const double translationSigma = std::fabs(noise.translationFromTranslation) * translation +
-                                    std::fabs(noise.translationFromRotation) * rotation;
+                                    std::fabs(translationFromRotationPerRadian_) * rotation;
     const double rotationSigma = std::fabs(noise.rotationFromRotation) * rotation +
-                                 std::fabs(noise.rotationFromTranslation) * translation;
+                                 std::fabs(rotationFromTranslationRadians_) * translation;
     const double dt = std::isfinite(dtSeconds) ? std::max(0.0, static_cast<double>(dtSeconds)) : 0;
     const double positionWalk = square(config_.positionRandomWalk) * dt;
     covariance_[0][0] += square(translationSigma) + positionWalk;
     covariance_[1][1] += square(translationSigma) + positionWalk;
-    covariance_[2][2] += square(rotationSigma) + square(config_.headingRandomWalk) * dt;
+    covariance_[2][2] += square(rotationSigma) + square(headingRandomWalkRadians_) * dt;
     stabilize(covariance_);
 
     if (dt >= kMinimumVelocityDt)
@@ -295,7 +305,7 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
         result.rejection = mcl::ObservationRejection::EXPECTED_OUT_OF_RANGE;
         return false;
     }
-    if (model.cosIncidence < std::cos(config_.maximumIncidenceAngle)) {
+    if (model.cosIncidence < std::cos(maximumIncidenceAngleRadians_)) {
         result.rejection = mcl::ObservationRejection::OBLIQUE_INCIDENCE;
         return false;
     }
@@ -471,7 +481,7 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
         covariance_[0][0] += square(config_.initialSigmaX);
         covariance_[1][1] += square(config_.initialSigmaY);
         if (config_.correctHeading)
-            covariance_[2][2] += square(config_.initialSigmaTheta);
+            covariance_[2][2] += square(initialSigmaThetaRadians_);
         stabilize(covariance_);
         longGatedSteps_ = 0;
         status.reacquiring = true;

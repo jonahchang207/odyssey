@@ -67,7 +67,7 @@ void testGeometry() {
          "forward mounting offset changes origin");
     sensor.offsetY = 0;
     sensor.offsetX = 2;
-    sensor.yaw = kPi / 2;
+    sensor.yaw = -90;
     near(expectedRange(Pose(0, 0, 0), sensor, field), 12, 1.0e-4f,
          "rightward mounting offset and yaw transform");
     near(expectedRange(Pose(0, 0, kPi / 2), sensor, field), 12, 1.0e-4f,
@@ -100,6 +100,71 @@ void testGeometry() {
           "low confidence beyond 200 mm");
     check(checkReading({0, 5, 5}, sensors) == ObservationRejection::NONE,
           "confidence ignored below 200 mm");
+}
+
+void testSensorYawConvention() {
+    using namespace odyssey;
+    using namespace odyssey::mcl;
+    // an asymmetric box around the origin, so every wall has its own distance
+    const FieldModel field = FieldModel::rectangle(-30, 10, -20, 5);
+    // facing compass 0 (+y) is math theta pi / 2
+    const Pose facingForward(0, 0, kPi / 2);
+
+    SensorModel sensor;
+    near(expectedRange(facingForward, sensor, field), 5, 1.0e-4f, "yaw 0 hits the front wall");
+    sensor.yaw = 90;
+    near(expectedRange(facingForward, sensor, field), 10, 1.0e-4f, "yaw 90 hits the right (+x) wall");
+    sensor.yaw = -90;
+    near(expectedRange(facingForward, sensor, field), 30, 1.0e-4f, "yaw -90 hits the left (-x) wall");
+    sensor.yaw = 270;
+    near(expectedRange(facingForward, sensor, field), 30, 1.0e-4f, "yaw 270 is the left wall too");
+    sensor.yaw = 180;
+    near(expectedRange(facingForward, sensor, field), 20, 1.0e-4f, "yaw 180 hits the back wall");
+
+    sensor.yaw = 90;
+    near(sensorYawRadians(sensor), -kPi / 2, 1.0e-6f, "a right sensor is a clockwise math offset");
+    sensor.yaw = -90;
+    near(sensorYawRadians(sensor), kPi / 2, 1.0e-6f, "a left sensor is a counterclockwise offset");
+}
+
+void testConfigUnits() {
+    using namespace odyssey;
+    using namespace odyssey::mcl;
+    const FieldModel field = FieldModel::rectangle(-10, 10, -10, 10);
+
+    // config() hands back the degrees the user passed
+    Config config = deterministicConfig(8);
+    config.initialSigmaTheta = 5;
+    config.rougheningSigmaTheta = 0.5f;
+    config.motionNoise.translationFromRotation = 0.1f;
+    config.motionNoise.rotationFromTranslation = 3;
+    Filter filter(config, field, {});
+    check(filter.config().initialSigmaTheta == 5 && filter.config().rougheningSigmaTheta == 0.5f &&
+              filter.config().motionNoise.translationFromRotation == 0.1f &&
+              filter.config().motionNoise.rotationFromTranslation == 3,
+          "config() returns the configured degrees unchanged");
+
+    // the spreads are degrees too
+    config = deterministicConfig(4000);
+    config.initialSigmaTheta = 5;
+    Filter spread(config, field, {});
+    spread.initialize(Pose(0, 0, 0));
+    near(weightedEstimate(spread.particles()).sigmaTheta, 5 * kPi / 180, 0.005f,
+         "initial heading sigma is in degrees");
+
+    config = deterministicConfig(4000);
+    config.motionNoise.rotationFromTranslation = 10; // degrees per inch
+    Filter drifting(config, field, {});
+    drifting.initialize(Pose(0, 0, 0));
+    near(drifting.step({5, 0, 0}, {}).estimate.sigmaTheta, 50 * kPi / 180, 0.04f,
+         "heading noise per inch translated is in degrees");
+
+    config = deterministicConfig(4000);
+    config.motionNoise.translationFromRotation = 0.1f; // inches per degree
+    Filter swinging(config, field, {});
+    swinging.initialize(Pose(0, 0, 0));
+    near(std::sqrt(swinging.step({0, 0, kPi / 2}, {}).estimate.varianceX), 9, 0.6f,
+         "position noise per degree rotated is in inches");
 }
 
 void testAnglesAndEstimate() {
@@ -171,7 +236,7 @@ void testPredictionAndInitialization() {
 
     config.initialSigmaX = 2;
     config.initialSigmaY = 3;
-    config.initialSigmaTheta = 0.2f;
+    config.initialSigmaTheta = 11.46f; // 0.2 rad
     config.particleCount = 4000;
     Filter spreadFilter(config, field, {});
     spreadFilter.initialize(Pose(5, -4, 0.5f));
@@ -189,9 +254,9 @@ void testMeasurementsAndResampling() {
     const FieldModel field = FieldModel::rectangle(-10, 10, -10, 10);
     SensorModel front;
     SensorModel left;
-    left.yaw = kPi / 2;
+    left.yaw = -90;
     SensorModel back;
-    back.yaw = kPi;
+    back.yaw = 180;
     Config config = deterministicConfig(64);
     config.measurement.minimumValidSensors = 2;
     config.measurement.maximumResidualForTrustedHit = 5;
@@ -238,6 +303,8 @@ void testMeasurementsAndResampling() {
 
 int main() {
     testGeometry();
+    testSensorYawConvention();
+    testConfigUnits();
     testAnglesAndEstimate();
     testNormalizationAndEss();
     testPredictionAndInitialization();
