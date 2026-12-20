@@ -59,6 +59,115 @@ void stabilize(Covariance &p) {
     }
 }
 
+/** segment endpoints this close count as touching, inches */
+constexpr double kJoinTolerance = 1.0e-3;
+/** sin of the angle below which two segments count as parallel */
+constexpr double kParallelSine = 1.0e-4;
+
+/**
+ * How far the straight wall holding a hit extends from the hit point in one
+ * direction (+1 toward x2, y2 of the hit segment, -1 toward x1, y1), over
+ * collinear segments that meet end to end, in inches.
+ */
+double walkWall(const mcl::FieldModel &field, std::size_t hit, double fraction, int direction) {
+    const std::vector<mcl::Segment> &segments = field.segments;
+    const mcl::Segment &first = segments[hit];
+    double directionX = first.x2 - first.x1;
+    double directionY = first.y2 - first.y1;
+    const double firstLength = std::hypot(directionX, directionY);
+    double endX = first.x2;
+    double endY = first.y2;
+    double distance = (1.0 - fraction) * firstLength;
+    if (direction < 0) {
+        directionX = -directionX;
+        directionY = -directionY;
+        endX = first.x1;
+        endY = first.y1;
+        distance = fraction * firstLength;
+    }
+    if (firstLength <= 0)
+        return 0;
+
+    // each step moves to a different segment that starts at the current end
+    // and heads onward, so the walk is bounded by the number of segments even
+    // if some are duplicated or overlap
+    for (std::size_t step = 0; step < segments.size(); ++step) {
+        bool continued = false;
+        for (const mcl::Segment &next : segments) {
+            const double nextX = next.x2 - next.x1;
+            const double nextY = next.y2 - next.y1;
+            const double nextLength = std::hypot(nextX, nextY);
+            if (nextLength <= 0 ||
+                std::fabs(directionX * nextY - directionY * nextX) >
+                    kParallelSine * firstLength * nextLength)
+                continue;
+            // which end of `next` touches the current end, and where it goes
+            double farX;
+            double farY;
+            if (std::hypot(next.x1 - endX, next.y1 - endY) <= kJoinTolerance) {
+                farX = next.x2;
+                farY = next.y2;
+            } else if (std::hypot(next.x2 - endX, next.y2 - endY) <= kJoinTolerance) {
+                farX = next.x1;
+                farY = next.y1;
+            } else {
+                continue;
+            }
+            if ((farX - endX) * directionX + (farY - endY) * directionY <= 0)
+                continue; // doubles back over the wall: not a continuation
+            distance += nextLength;
+            endX = farX;
+            endY = farY;
+            continued = true;
+            break;
+        }
+        if (!continued)
+            break;
+    }
+    return distance;
+}
+
+/**
+ * Distance from a hit to the nearest real corner: the end of the straight
+ * wall that the hit segment belongs to (collinear segments that meet end to
+ * end are one wall), or the point where a segment at an angle touches it.
+ */
+double distanceToCorner(const mcl::FieldModel &field, const mcl::RayHit &hit) {
+    const mcl::Segment &segment = field.segments[hit.segment];
+    const double segmentX = segment.x2 - segment.x1;
+    const double segmentY = segment.y2 - segment.y1;
+    const double length = std::hypot(segmentX, segmentY);
+    const double forward = walkWall(field, hit.segment, hit.fraction, 1);
+    const double backward = walkWall(field, hit.segment, hit.fraction, -1);
+    double nearest = std::min(forward, backward);
+    if (length <= 0)
+        return nearest;
+
+    // a segment at an angle that ends on this wall (a T junction) splits it
+    const double hitX = segment.x1 + hit.fraction * segmentX;
+    const double hitY = segment.y1 + hit.fraction * segmentY;
+    for (const mcl::Segment &other : field.segments) {
+        const double otherX = other.x2 - other.x1;
+        const double otherY = other.y2 - other.y1;
+        const double otherLength = std::hypot(otherX, otherY);
+        if (otherLength <= 0 ||
+            std::fabs(segmentX * otherY - segmentY * otherX) <= kParallelSine * length * otherLength)
+            continue;
+        for (const std::pair<double, double> end :
+             {std::pair<double, double>(other.x1, other.y1),
+              std::pair<double, double>(other.x2, other.y2)}) {
+            const double pointX = end.first - hitX;
+            const double pointY = end.second - hitY;
+            const double along = (pointX * segmentX + pointY * segmentY) / length;
+            const double across = std::fabs(pointX * segmentY - pointY * segmentX) / length;
+            if (across <= kJoinTolerance && along >= -backward - kJoinTolerance &&
+                along <= forward + kJoinTolerance)
+                nearest = std::min(nearest, std::fabs(along));
+        }
+    }
+    return nearest;
+}
+
 } // namespace
 
 RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
@@ -98,8 +207,7 @@ RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
     model.jacobian[2] =
         -(normalDotOriginByTheta + model.hit.range * normalDotDirectionByTheta) / normalDotDirection;
     model.cosIncidence = static_cast<float>(std::fabs(normalDotDirection) / length);
-    model.distanceToSegmentEnd =
-        static_cast<float>(std::min(model.hit.fraction, 1.0f - model.hit.fraction) * length);
+    model.distanceToSegmentEnd = static_cast<float>(distanceToCorner(field, model.hit));
     return model;
 }
 

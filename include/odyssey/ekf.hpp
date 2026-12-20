@@ -50,8 +50,12 @@ struct Config {
     /** reject rays that meet the wall more than this far from perpendicular */
     float maximumIncidenceAngle = 0.785f;
     /**
-     * reject rays landing within this distance of the end of a wall segment,
-     * where a small pose error changes which wall the ray hits
+     * reject rays landing within this distance of a corner, where a small
+     * pose error changes which wall the ray hits. Collinear segments that
+     * meet end to end are one wall, so splitting a wall into pieces adds no
+     * corners. A feature narrower than 2 * cornerMargin (a post, a short
+     * ledge) can never be fused, which is intended: a small pose error moves
+     * the ray off it entirely
      */
     float cornerMargin = 3.0f;
     /**
@@ -86,7 +90,12 @@ struct RangeModel {
     std::array<double, 3> jacobian{};
     /** cosine of the angle between the ray and the wall's normal, 0 to 1 */
     float cosIncidence = 0;
-    /** distance from the hit point to the nearer end of the wall, inches */
+    /**
+     * distance from the hit point to the nearer end of the straight wall,
+     * inches. Collinear segments that meet end to end count as one wall, so
+     * only a real corner (or a segment at an angle touching the wall) is an
+     * end
+     */
     float distanceToSegmentEnd = 0;
 };
 

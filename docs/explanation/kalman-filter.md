@@ -195,7 +195,12 @@ A reading is used only if every check passes, in this order:
    (45°) of perpendicular. Oblique returns are unreliable and very sensitive
    to heading.
 4. **Corners:** the hit is at least `cornerMargin` (3") from the end of the
-   wall, where a small pose error would change which wall is hit.
+   wall, where a small pose error would change which wall is hit. Collinear
+   segments that meet end to end count as one wall, so a wall split into
+   tile-length pieces has no dead zones at the joins; a segment meeting the
+   wall at an angle still marks a corner. A feature narrower than
+   2 × `cornerMargin` is never fused, because a small pose error moves the
+   ray off it entirely.
 5. **Residual:** $|z - h| \le$ `maximumResidual` (12").
 6. **Innovation:** $\nu^2 / S \le$ `innovationGate`, with
    $S = HPH^\top + R$. The default 6.63 rejects 1% of good readings and
@@ -295,8 +300,8 @@ drifts about 16" while the filter's error stays around 1.5" RMS.
 
 The core has no PROS dependency. `make -C tests test` runs it on a computer:
 Jacobian against finite differences, exact prediction through combined turns
-and drives, convergence, tracking through odometry drift, every gate,
-both heading policies, latency weighting, re-acquisition (shifts beyond the
+and drives, convergence, tracking through odometry drift, every gate
+(including corners on split walls and T junctions), both heading policies, latency weighting, re-acquisition (shifts beyond the
 gate, both axes, a turned robot, and the false-alarm cases), and covariance health over a long noisy run.
 
 <div class="odyssey-next" markdown>

@@ -565,6 +565,94 @@ void testRecoveryIgnoresUnrelatedReadings() {
     }
 }
 
+/** the rectangle with its bottom wall replaced by `pieces` */
+FieldModel withBottomWall(const std::vector<Segment> &pieces) {
+    FieldModel field;
+    for (const Segment &segment : kField.segments)
+        if (!(segment.y1 == segment.y2 && segment.y1 < 0))
+            field.segments.push_back(segment);
+    field.segments.insert(field.segments.end(), pieces.begin(), pieces.end());
+    return field;
+}
+
+/** why a sensor aimed down at the bottom wall from (x, 0) is or is not fused */
+ObservationRejection downwardRejection(const FieldModel &field, float x, float *distance) {
+    SensorModel down;
+    down.yaw = -kPi / 2;
+    const Pose pose(x, 0, 0);
+    if (distance != nullptr)
+        *distance = ekf::linearizeRange(pose, down, field).distanceToSegmentEnd;
+    ekf::Filter filter(ekf::Config{}, field, {down});
+    filter.initialize(pose);
+    filter.step({}, {{0, static_cast<float>(expectedRange(pose, down, field)), 63}}, 0.05f);
+    return filter.observationResults()[0].rejection;
+}
+
+void testCornerMargin() {
+    // the bottom wall as six 23.4 in pieces, shuffled, some listed backwards
+    const float edge = -70.2f;
+    std::vector<Segment> pieces;
+    for (int i = 0; i < 6; i++)
+        pieces.push_back({edge + 23.4f * i, edge, edge + 23.4f * (i + 1), edge});
+    for (const int reversed : {0, 3, 4})
+        pieces[reversed] = {pieces[reversed].x2, edge, pieces[reversed].x1, edge};
+    const std::size_t order[6] = {3, 0, 5, 1, 4, 2};
+    std::vector<Segment> shuffled;
+    for (const std::size_t index : order)
+        shuffled.push_back(pieces[index]);
+    // the junction between pieces 2 and 3 is at x = 0
+    const FieldModel split = withBottomWall(shuffled);
+
+    float distance = 0;
+    check(downwardRejection(split, 1.0f, &distance) == ObservationRejection::NONE,
+          "a ray 1 in past a junction between collinear pieces fuses");
+    near(distance, 69.2, 0.05, "distance is measured to the end of the whole wall");
+    check(downwardRejection(split, -1.0f, nullptr) == ObservationRejection::NONE,
+          "a ray 1 in before a junction fuses");
+    check(downwardRejection(split, -69.2f, &distance) == ObservationRejection::NEAR_CORNER,
+          "a ray 1 in from the true field corner is still near a corner");
+    near(distance, 1, 0.05, "distance to the true corner");
+    check(downwardRejection(split, 69.2f, nullptr) == ObservationRejection::NEAR_CORNER,
+          "the far end of the split wall is a corner too");
+
+    // a gap between pieces is a break in the wall, so it is an end
+    const FieldModel gapped = withBottomWall({{edge, edge, -1, edge}, {1, edge, 70.2f, edge}});
+    check(downwardRejection(gapped, 2.0f, nullptr) == ObservationRejection::NEAR_CORNER,
+          "a ray 1 in from the end of a piece with a gap beyond it is near a corner");
+
+    // a perpendicular segment that meets the wall mid-span is a corner for
+    // the wall it touches, whether or not the wall is split there
+    const Segment spur = {0, edge, 0, -50};
+    FieldModel tee = withBottomWall({{edge, edge, 70.2f, edge}});
+    tee.segments.push_back(spur);
+    check(downwardRejection(tee, 1.0f, &distance) == ObservationRejection::NEAR_CORNER,
+          "a ray 1 in from a T junction on a single wall is near a corner");
+    near(distance, 1, 0.05, "distance to the T junction");
+    check(downwardRejection(tee, 10.0f, nullptr) == ObservationRejection::NONE,
+          "a ray 10 in from the T junction fuses");
+    FieldModel splitTee = withBottomWall({{edge, edge, 0, edge}, {70.2f, edge, 0, edge}});
+    splitTee.segments.push_back(spur);
+    check(downwardRejection(splitTee, 1.0f, nullptr) == ObservationRejection::NEAR_CORNER,
+          "a T junction at a split in the wall is a corner");
+
+    // identical, reversed, and overlapping segments must not loop forever
+    const FieldModel duplicated = withBottomWall({{edge, edge, 70.2f, edge},
+                                                  {edge, edge, 70.2f, edge},
+                                                  {70.2f, edge, edge, edge},
+                                                  {-30, edge, 30, edge}});
+    check(downwardRejection(duplicated, 2.8f, nullptr) == ObservationRejection::NONE,
+          "duplicate segments terminate and still fuse mid-wall");
+    check(downwardRejection(duplicated, -69.2f, nullptr) == ObservationRejection::NEAR_CORNER,
+          "duplicate segments still leave the corner");
+
+    // a feature narrower than 2 * cornerMargin is never fusable
+    FieldModel post = kField;
+    post.segments.push_back({-2, -30, 2, -30});
+    check(downwardRejection(post, 0.0f, &distance) == ObservationRejection::NEAR_CORNER,
+          "a feature narrower than 2 * cornerMargin is rejected");
+    near(distance, 2, 0.05, "a 4 in feature has at most 2 in to its end");
+}
+
 } // namespace
 
 int main() {
@@ -578,6 +666,7 @@ int main() {
     testRecovery();
     testRecoveryBeyondTheGate();
     testRecoveryIgnoresUnrelatedReadings();
+    testCornerMargin();
     testCovarianceHealth();
 
     if (failures != 0) {
