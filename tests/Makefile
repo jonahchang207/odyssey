@@ -12,10 +12,11 @@ SOURCES := mcl_tests.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cp
 ODOMETRY_SOURCES := odometry_tests.cpp $(ROOT)/src/odyssey/odommath.cpp $(ROOT)/src/odyssey/pose.cpp
 EKF_SOURCES := ekf_tests.cpp $(ROOT)/src/odyssey/ekf.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
 SELECTOR_SOURCES := autonselector_tests.cpp $(ROOT)/src/odyssey/autonselector.cpp
-DASHBOARD_SOURCES := dashboard_tests.cpp $(ROOT)/src/odyssey/framebuffer.cpp $(ROOT)/src/odyssey/dashboardfonts.cpp
+DASHBOARD_SOURCES := dashboard_tests.cpp $(ROOT)/src/odyssey/framebuffer.cpp $(ROOT)/src/odyssey/dashboardfonts.cpp \
+	$(ROOT)/src/odyssey/dashboardview.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
 BENCHMARK_SOURCES := mcl_benchmark.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
 
-.PHONY: test benchmark clean
+.PHONY: test benchmark preview clean
 
 test: $(TARGET) $(ODOMETRY) $(EKF) $(SELECTOR) $(DASHBOARD)
 	./$(TARGET)
@@ -36,8 +37,21 @@ $(EKF): $(EKF_SOURCES)
 $(SELECTOR): $(SELECTOR_SOURCES)
 	$(CXX) $(CXXFLAGS) -pthread -I$(ROOT)/include $(SELECTOR_SOURCES) -o $(SELECTOR)
 
-$(DASHBOARD): $(DASHBOARD_SOURCES) $(ROOT)/src/odyssey/framebuffer.hpp
+$(DASHBOARD): $(DASHBOARD_SOURCES) $(ROOT)/src/odyssey/framebuffer.hpp $(ROOT)/src/odyssey/dashboardview.hpp
 	$(CXX) $(CXXFLAGS) -I$(ROOT)/include $(DASHBOARD_SOURCES) -o $(DASHBOARD)
+
+PREVIEW := dashboard_preview
+PREVIEW_SOURCES := $(ROOT)/tools/dashboard_preview.cpp $(ROOT)/src/odyssey/dashboardview.cpp \
+	$(ROOT)/src/odyssey/framebuffer.cpp $(ROOT)/src/odyssey/dashboardfonts.cpp \
+	$(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
+
+# renders the brain-screen dashboard into preview/*.bmp
+preview: $(PREVIEW)
+	mkdir -p preview
+	./$(PREVIEW) preview
+
+$(PREVIEW): $(PREVIEW_SOURCES)
+	$(CXX) $(CXXFLAGS) -I$(ROOT)/include -I$(ROOT)/src/odyssey $(PREVIEW_SOURCES) -o $(PREVIEW)
 
 benchmark: $(BENCHMARK)
 	./$(BENCHMARK)
@@ -46,4 +60,5 @@ $(BENCHMARK): $(BENCHMARK_SOURCES)
 	$(CXX) $(CXXFLAGS) -I$(ROOT)/include $(BENCHMARK_SOURCES) -o $(BENCHMARK)
 
 clean:
-	rm -f $(TARGET) $(ODOMETRY) $(EKF) $(SELECTOR) $(DASHBOARD) $(BENCHMARK)
+	rm -f $(TARGET) $(ODOMETRY) $(EKF) $(SELECTOR) $(DASHBOARD) $(BENCHMARK) $(PREVIEW)
+	rm -rf preview

@@ -1,8 +1,10 @@
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
+#include "../src/odyssey/dashboardview.hpp"
 #include "../src/odyssey/framebuffer.hpp"
 
 namespace {
@@ -118,6 +120,140 @@ void testText() {
     check(same, "non-printable characters draw as '?'");
 }
 
+constexpr std::uint32_t kAccent = 0x00BCD4;
+
+/** accent pixels left/right/above/below the field center, within the robot's reach */
+struct Spread {
+    int left = 0;
+    int right = 0;
+    int up = 0;
+    int down = 0;
+};
+
+Spread accentAroundCenter(const Framebuffer &buffer) {
+    // the default field maps (0, 0) to pixel (119.5, 119.5)
+    Spread spread;
+    for (int y = 100; y < 140; y++)
+        for (int x = 100; x < 140; x++) {
+            if (buffer.pixel(x, y) != kAccent) continue;
+            spread.left += x < 116;
+            spread.right += x > 123;
+            spread.up += y < 116;
+            spread.down += y > 123;
+        }
+    return spread;
+}
+
+void testHitTargets() {
+    const View view;
+    check(view.hitTest(250, 200) == TouchTarget::Previous, "left auton button");
+    check(view.hitTest(465, 230) == TouchTarget::Next, "right auton button");
+    check(view.hitTest(358, 205) == TouchTarget::None, "auton name is not a button");
+    check(view.hitTest(250, 100) == TouchTarget::None, "telemetry is not a button");
+    check(view.hitTest(60, 200) == TouchTarget::None, "field is not a button");
+}
+
+void testRobotHeading() {
+    const View view;
+    Framebuffer buffer(kScreenWidth, kScreenHeight);
+    Snapshot snapshot;
+
+    snapshot.heading = 0; // facing +y: up on screen
+    view.render(buffer, snapshot);
+    Spread spread = accentAroundCenter(buffer);
+    check(spread.up > 10 && spread.down == 0, "heading 0 faces up the screen");
+
+    snapshot.heading = 90; // compass 90 = +x: right on screen
+    view.render(buffer, snapshot);
+    spread = accentAroundCenter(buffer);
+    check(spread.right > 10 && spread.left == 0, "heading 90 faces right");
+
+    snapshot.heading = -90; // same as 270: left
+    view.render(buffer, snapshot);
+    spread = accentAroundCenter(buffer);
+    check(spread.left > 10 && spread.right == 0, "heading -90 faces left");
+
+    snapshot.heading = 0;
+    snapshot.x = 35.1f; // one and a half tiles right of center
+    view.render(buffer, snapshot);
+    check(accentAroundCenter(buffer).up == 0, "moving the robot moves its drawing");
+    check(buffer.pixel(119 + 56, 119 + 4) == 0x121212, "robot drawn at its field position");
+}
+
+void testOffField() {
+    const View view;
+    Framebuffer buffer(kScreenWidth, kScreenHeight);
+    Snapshot snapshot;
+    snapshot.x = 500; // far right of the map
+    view.render(buffer, snapshot);
+    int marker = 0;
+    for (int y = 110; y < 130; y++)
+        for (int x = 220; x < 232; x++) marker += buffer.pixel(x, y) == kAccent;
+    check(marker > 0, "an off-map robot is marked at the nearest edge");
+}
+
+void testHostileInputs() {
+    // non-finite and absurd values must neither crash nor hang the screen task
+    const View view;
+    Framebuffer buffer(kScreenWidth, kScreenHeight);
+    Snapshot snapshot;
+    snapshot.x = std::numeric_limits<float>::quiet_NaN();
+    snapshot.heading = std::numeric_limits<float>::infinity();
+    snapshot.localizationConfigured = true;
+    SensorReadout wild;
+    wild.label = "WILD";
+    wild.hasRay = true;
+    wild.originX = 1e30f;
+    wild.endX = -1e30f;
+    wild.endY = std::numeric_limits<float>::quiet_NaN();
+    wild.rangeInches = std::numeric_limits<float>::quiet_NaN();
+    snapshot.sensors = {wild, wild};
+    snapshot.field = {{0, 0, 0, 0}}; // degenerate map
+    snapshot.batteryPercent = 250;
+    snapshot.autonCount = 1;
+    snapshot.autonName = std::string(200, 'A');
+    view.render(buffer, snapshot);
+    check(true, "hostile snapshot renders");
+
+    snapshot.x = 1e30f;
+    snapshot.y = -1e30f;
+    snapshot.heading = 45;
+    view.render(buffer, snapshot);
+    check(true, "astronomical pose renders");
+}
+
+void testFormatting() {
+    check(fitText("Skills", kFontSmall, 60) == "Skills", "short text is untouched");
+    const std::string fitted = fitText("Elimination Left Side", kFontSmall, 60);
+    check(fitted == "Eliminat.." && Framebuffer::textWidth(kFontSmall, fitted) <= 60,
+          "long text is cut with .. to fit (" + fitted + ")");
+    check(fitText("abcdef", kFontSmall, 12) == "ab", "too narrow for dots keeps what fits");
+
+    check(formatTenths(12.34f) == "12.3", "tenths");
+    check(formatTenths(-0.04f) == "0.0", "no negative zero");
+    check(formatTenths(-7.86f) == "-7.9", "negative values round to nearest");
+    check(formatTenths(std::numeric_limits<float>::quiet_NaN()) == "--", "NaN shows as --");
+
+    check(wrapHeading(-90) == 270, "negative headings wrap");
+    check(wrapHeading(359.96f) == 0, "rounding up to 360 wraps to 0");
+    check(wrapHeading(720.4f) > 0.39f && wrapHeading(720.4f) < 0.41f, "multiple turns wrap");
+}
+
+void testCustomField() {
+    // a 72 x 144 in half field: the map scales to its longer side
+    const View view;
+    Framebuffer buffer(kScreenWidth, kScreenHeight);
+    Snapshot snapshot;
+    snapshot.field = odyssey::mcl::FieldModel::rectangle(0, 72, -72, 72).segments;
+    snapshot.x = 36;
+    view.render(buffer, snapshot);
+    // (row 130 is between tile lines)
+    check(buffer.pixel(64, 130) != 0, "half field is centered with its left wall a quarter in");
+    bool outsideEmpty = true;
+    for (int x = 8; x < 62; x++) outsideEmpty = outsideEmpty && buffer.pixel(x, 130) == 0;
+    check(outsideEmpty, "no tiles are drawn outside the walls");
+}
+
 } // namespace
 
 int main() {
@@ -125,6 +261,12 @@ int main() {
     testLines();
     testCircleAndPolygon();
     testText();
+    testHitTargets();
+    testRobotHeading();
+    testOffField();
+    testHostileInputs();
+    testFormatting();
+    testCustomField();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";
