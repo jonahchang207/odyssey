@@ -132,21 +132,16 @@ control. See [Driver Control](../tutorials/driver-control.md).
 
 ```cpp
 void initialize() {
-    pros::lcd::initialize();
-    chassis.calibrate(); // ~3 s: calibrates the IMU, starts odometry
+    // optional: field map, pose, sensors, and auton selector on the brain
+    // screen. Start it first so it shows while the IMU calibrates
+    odyssey::startDashboard();
 
-    // optional: live pose readout on the brain screen
-    pros::Task screenTask([&]() {
-        while (true) {
-            odyssey::Pose pose = chassis.getPose();
-            pros::lcd::print(0, "X: %.2f in", pose.x);
-            pros::lcd::print(1, "Y: %.2f in", pose.y);
-            pros::lcd::print(2, "Heading: %.2f deg", pose.theta);
-            pros::delay(50);
-        }
-    });
+    chassis.calibrate(); // ~3 s: calibrates the IMU, starts odometry
 }
 ```
+
+The dashboard shows the live pose for every check below. Add your autonomous
+routines to it later; see [Brain Screen & Auton Selector](../tutorials/dashboard.md).
 
 !!! warning
     Do **not** move the robot while `calibrate()` is running — the IMU is

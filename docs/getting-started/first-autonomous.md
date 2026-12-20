@@ -109,6 +109,26 @@ chassis.cancelMotion();     // stop the current motion (queued ones still run)
 chassis.cancelAllMotions(); // stop everything
 ```
 
+## Several autons, one program
+
+Competition robots carry several routines. Make each a function and let the
+dashboard pick between them, on the brain screen or with the controller's
+arrows while the robot waits on the field:
+
+```cpp
+void initialize() {
+    odyssey::startDashboard({
+        {"Right Rush", rightRush, "6 rings + ladder touch"},
+        {"Skills", skills},
+    });
+    chassis.calibrate();
+}
+
+void autonomous() { odyssey::runSelectedAuton(); }
+```
+
+See [Brain Screen & Auton Selector](../tutorials/dashboard.md).
+
 ## Next steps
 
 - [Tune your PIDs](../tutorials/tuning.md) — required before motions are accurate
