@@ -24,6 +24,13 @@ pros::Imu imu(10);
 pros::Rotation verticalEncoder(11);    // vertical wheel, left of center
 pros::Rotation horizontalEncoder(12);  // horizontal wheel, behind center
 
+// optional: V5 Distance Sensors facing the four field walls, for Kalman
+// filter localization (configured in initialize)
+pros::Distance frontDistance(13);
+pros::Distance rightDistance(14);
+pros::Distance backDistance(15);
+pros::Distance leftDistance(16);
+
 // tracking wheels: 2" wheels, vertical 1.25" left of center, horizontal
 // 2.5" behind center
 odyssey::TrackingWheel verticalWheel(&verticalEncoder, odyssey::Omniwheel::NEW_2, -1.25);
@@ -89,6 +96,22 @@ odyssey::Chassis chassis(drivetrain, lateralSettings, angularSettings, sensors,
 void initialize() {
     pros::lcd::initialize();
     chassis.calibrate(); // calibrate the IMU and start odometry
+
+    // optional: the Kalman filter pulls odometry drift back toward the field
+    // walls. Measure each sensor's mount from the tracking center: offsetX
+    // right, offsetY forward, yaw counterclockwise from forward (radians).
+    // The default map is the inside walls with (0, 0) at the field center, so
+    // setPose must use those field coordinates once localization corrects.
+    odyssey::LocalizationConfig localization;
+    localization.estimator = odyssey::LocalizationEstimator::KALMAN;
+    localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
+    localization.distanceSensors = {
+        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = -M_PI_2}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = M_PI}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = M_PI_2}},
+    };
+    if (odyssey::configureLocalization(localization)) odyssey::startLocalization();
 
     // print the pose to the brain screen for debugging
     pros::Task screenTask([&]() {
