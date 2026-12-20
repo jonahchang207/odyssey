@@ -67,7 +67,16 @@ std::size_t getSelectedAuton();
  */
 bool selectAuton(std::size_t index);
 
-/** stop drawing and reading input, e.g. to use the screen yourself; the selection is kept */
+/**
+ * @brief Stop drawing and reading input, e.g. to use the screen yourself
+ *
+ * Waits for a frame in progress to finish, so nothing of the dashboard's
+ * reaches the brain screen after it returns. If the auton was being shown on
+ * the controller, those lines are cleared first, which can take about a
+ * quarter of a second (the controller drops writes that come too close
+ * together); text you write to the controller afterwards stays. The selection
+ * is kept. Does nothing before startDashboard() and is harmless to repeat.
+ */
 void pauseDashboard();
 
 /** resume drawing and input after pauseDashboard() */

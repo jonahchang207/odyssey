@@ -32,6 +32,8 @@ constexpr std::uint32_t kInputPeriodMs = 20;
 constexpr std::uint32_t kConfigRefreshMs = 1000;
 // the controller screen drops writes closer together than ~50 ms
 constexpr std::uint32_t kControllerWriteGapMs = 100;
+// after our last controller write, before the caller of pauseDashboard() can write its own
+constexpr std::uint32_t kControllerSettleMs = 50;
 constexpr std::size_t kControllerColumns = 15;
 constexpr int kControllerLines = 2;
 constexpr const char* kSelectionFile = "/usd/odyssey_auton.txt";
@@ -44,6 +46,12 @@ dashboard::View* view = nullptr;
 dashboard::Framebuffer* framebuffer = nullptr;
 pros::Task* dashboardTask = nullptr;
 std::atomic<bool> active {false};
+// held by the dashboard task for each whole iteration (input, render, blit,
+// controller), so pauseDashboard() can wait for a frame in flight. It is the
+// outermost lock: nothing takes it while holding a localization lock
+pros::Mutex frameMutex;
+// the dashboard task's own handle, set when it starts
+std::atomic<pros::task_t> dashboardHandle {nullptr};
 
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
 
@@ -56,6 +64,8 @@ bool previousRight = false;
 std::string controllerSent[kControllerLines];
 bool controllerOwned = false;
 std::uint32_t lastControllerWriteMs = 0;
+// set when the screen was left to someone else: redraw and ignore presses made meanwhile
+bool resumePending = true;
 
 /** autonomous is running under competition control: the selection is frozen */
 bool selectionLocked() {
@@ -167,6 +177,27 @@ void updateControllerScreen(const AutonSelector& selector, std::uint32_t nowMs) 
     }
     if (!controllerSelecting() && controllerSent[0] == desired[0] && controllerSent[1] == desired[1])
         controllerOwned = false; // cleared; leave the controller screen to the user
+}
+
+/**
+ * Blank the lines the dashboard wrote and give the controller screen back.
+ * Blocks (about 200 ms at worst) to keep the controller's write gap, so the
+ * caller can write its own text as soon as this returns. Frame mutex held.
+ */
+void releaseControllerScreen() {
+    if (!controllerOwned) return;
+    const std::string blank = controllerLine("");
+    for (int line = 0; line < kControllerLines; line++) {
+        if (controllerSent[line].empty() || controllerSent[line] == blank) continue; // nothing there
+        const std::uint32_t sinceWriteMs = pros::millis() - lastControllerWriteMs;
+        if (sinceWriteMs < kControllerWriteGapMs) pros::delay(kControllerWriteGapMs - sinceWriteMs);
+        controller.clear_line(static_cast<std::uint8_t>(line));
+        lastControllerWriteMs = pros::millis();
+    }
+    if (pros::millis() - lastControllerWriteMs < kControllerSettleMs)
+        pros::delay(kControllerSettleMs);
+    controllerOwned = false;
+    for (std::string& sent : controllerSent) sent.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -323,15 +354,18 @@ void dashboardLoop() {
     std::size_t lastIndex = selector.selectedIndex();
     std::uint32_t lastRenderMs = 0;
     bool renderNow = true;
-    bool wasActive = false;
+    dashboardHandle.store(pros::c::task_get_current());
     std::uint32_t wake = pros::millis();
     while (true) {
+        // pauseDashboard() takes this too, so once it returns no frame is in flight
+        frameMutex.take(TIMEOUT_MAX);
         const std::uint32_t nowMs = pros::millis();
         if (active.load()) {
-            if (!wasActive) {
+            if (resumePending) {
                 // ignore presses made while paused
                 lastPressCount = pros::screen::touch_status().press_count;
                 renderNow = true;
+                resumePending = false;
             }
             if (!localizationConfig || nowMs - lastConfigRefreshMs >= kConfigRefreshMs) {
                 localizationConfig = getLocalizationConfig();
@@ -357,7 +391,7 @@ void dashboardLoop() {
             }
             updateControllerScreen(selector, nowMs);
         }
-        wasActive = active.load();
+        frameMutex.give();
         pros::Task::delay_until(&wake, kInputPeriodMs);
     }
 }
@@ -396,7 +430,18 @@ bool selectAuton(std::size_t index) {
     return selector != nullptr && selector->select(index);
 }
 
-void pauseDashboard() { active.store(false); }
+void pauseDashboard() {
+    if (selectorPointer.load() == nullptr) return; // never started
+    active.store(false);
+    // the dashboard task would only wait on itself
+    if (pros::c::task_get_current() == dashboardHandle.load()) return;
+    // the task holds this for a whole frame, so taking it waits out a frame
+    // in progress; the next iteration then sees active == false and draws nothing
+    frameMutex.take(TIMEOUT_MAX);
+    releaseControllerScreen();
+    resumePending = true; // redraw once resumed: the screen was the caller's meanwhile
+    frameMutex.give();
+}
 
 void resumeDashboard() {
     if (selectorPointer.load() != nullptr) active.store(true);

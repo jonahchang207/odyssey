@@ -20,7 +20,7 @@ void resumeDashboard();
 | `runSelectedAuton` | Runs the selected routine on the calling task; call from `autonomous()`. `false` if the dashboard isn't started, there are no autons, or the routine is empty |
 | `getSelectedAuton` | Index of the selection (0 before start or with no autons) |
 | `selectAuton` | Selects by index, exactly as a tap would (the screen, controller, and SD card follow). `false` if not running or out of range |
-| `pauseDashboard` / `resumeDashboard` | Stop and restart drawing and input; the selection is kept |
+| `pauseDashboard` / `resumeDashboard` | Stop and restart drawing and input; the selection is kept. `pauseDashboard` waits for a frame in progress, so nothing is drawn after it returns, and clears the auton from the controller screen if the dashboard was showing it (up to about a quarter of a second, to respect the controller's write rate). It does nothing before `startDashboard` and is harmless to call twice. `resumeDashboard` redraws and ignores touches made while paused |
 
 Selection rules:
 
