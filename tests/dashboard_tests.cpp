@@ -50,6 +50,104 @@ void testRectanglesAndClipping() {
     check(buffer.pixel(-1, 0) == 0 && buffer.pixel(0, 99) == 0, "reads outside the buffer are 0");
 }
 
+/** the buffer holds exactly `expected` pixels of `color` and nothing else but black */
+bool onlyFilled(const Framebuffer &buffer, std::uint32_t color, int expected) {
+    return countColor(buffer, color) == expected && countColor(buffer, 0) == buffer.width() * buffer.height() - expected;
+}
+
+void testDegenerateRectangles() {
+    const int maxInt = std::numeric_limits<int>::max();
+    const int minInt = std::numeric_limits<int>::min();
+    Framebuffer buffer(20, 10);
+    buffer.clear(0);
+
+    // fully off each side of the buffer
+    buffer.fillRect(20, 3, 5, 2, 0xFFFFFF);
+    buffer.fillRect(1000, 9, 5, 1, 0xFFFFFF); // clipped on the right, on the last row
+    buffer.fillRect(-10, 3, 10, 2, 0xFFFFFF);
+    buffer.fillRect(3, 10, 5, 2, 0xFFFFFF);
+    buffer.fillRect(3, -5, 5, 5, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "rectangles fully off each side leave the buffer alone");
+
+    // fully off each side of the clip rectangle
+    buffer.setClip(5, 2, 9, 4);
+    buffer.fillRect(10, 2, 5, 3, 0xFFFFFF);
+    buffer.fillRect(0, 2, 5, 3, 0xFFFFFF);
+    buffer.fillRect(5, 5, 5, 3, 0xFFFFFF);
+    buffer.fillRect(5, 0, 5, 2, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "rectangles fully off each side of the clip leave the buffer alone");
+    buffer.resetClip();
+
+    // empty and negative sizes
+    buffer.fillRect(2, 2, 0, 5, 0xFFFFFF);
+    buffer.fillRect(2, 2, 5, 0, 0xFFFFFF);
+    buffer.fillRect(2, 2, -5, 5, 0xFFFFFF);
+    buffer.fillRect(2, 2, 5, -5, 0xFFFFFF);
+    buffer.fillRect(2, 2, minInt, minInt, 0xFFFFFF);
+    buffer.drawRect(2, 2, -5, 5, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "empty or negative rectangles draw nothing");
+
+    // sizes and positions at the extremes of int
+    buffer.fillRect(5, 3, maxInt, 1, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 15), "an INT_MAX width fills only the rest of the row");
+    buffer.clear(0);
+    buffer.fillRect(2, 8, 3, maxInt, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 6), "an INT_MAX height fills only the rest of the column");
+    buffer.clear(0);
+    buffer.fillRect(maxInt, maxInt, maxInt, maxInt, 0xFFFFFF);
+    buffer.fillRect(minInt, minInt, maxInt, maxInt, 0xFFFFFF); // ends at -2: off the top left
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "extreme positions are clipped away");
+    buffer.fillRect(-1, -1, maxInt, maxInt, 0xFFFFFF);
+    check(countColor(buffer, 0xFFFFFF) == 200, "a huge rectangle starting off screen covers the buffer");
+    buffer.clear(0);
+    buffer.drawRect(minInt, 2, maxInt, maxInt, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "an outline ending off the left edge draws nothing");
+}
+
+void testExtremeShapes() {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const float huge = 3e38f;
+    const int maxInt = std::numeric_limits<int>::max();
+    Framebuffer buffer(20, 10);
+    buffer.clear(0);
+
+    // a triangle far larger than the screen that covers every pixel center
+    buffer.fillConvexPolygon({{-huge, -huge}, {huge, -huge}, {0, huge}}, 0xFFFFFF);
+    check(countColor(buffer, 0xFFFFFF) == 200, "a continent-sized polygon fills the whole buffer");
+
+    buffer.clear(0);
+    buffer.fillConvexPolygon({{nan, 1}, {5, 1}, {5, 5}}, 0xFFFFFF);
+    buffer.fillConvexPolygon({{1, nan}, {5, 1}, {5, 5}}, 0xFFFFFF);
+    buffer.fillConvexPolygon({{inf, 0}, {5, 1}, {5, 5}}, 0xFFFFFF);
+    buffer.fillConvexPolygon({{0, 0}, {5, -inf}, {5, 5}}, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "polygons with NaN or infinite points draw nothing");
+
+    // far off screen on each axis: nothing drawn, and no walk over a huge y range
+    buffer.fillConvexPolygon({{1e30f, 1e30f}, {2e30f, 1e30f}, {1.5e30f, 2e30f}}, 0xFFFFFF);
+    buffer.fillConvexPolygon({{-1e30f, 0}, {-1e29f, 0}, {-1e29f, 9}}, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "polygons far off screen draw nothing");
+
+    // a tall sliver crossing the buffer only fills the part inside it
+    buffer.fillConvexPolygon({{4, -1e9f}, {6, -1e9f}, {6, 1e9f}, {4, 1e9f}}, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 20), "a tall polygon fills only the rows in the buffer");
+
+    // and the clip rectangle bounds it
+    buffer.clear(0);
+    buffer.setClip(0, 2, 19, 3);
+    buffer.fillConvexPolygon({{-huge, -huge}, {huge, -huge}, {0, huge}}, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 40), "a huge polygon respects the clip rectangle");
+    buffer.resetClip();
+
+    buffer.clear(0);
+    buffer.fillCircle(5, 5, maxInt, 0xFFFFFF);
+    check(countColor(buffer, 0xFFFFFF) == 200, "a circle with an INT_MAX radius fills the buffer");
+    buffer.clear(0);
+    buffer.fillCircle(maxInt, maxInt, maxInt, 0xFFFFFF);
+    buffer.fillCircle(-maxInt, 5, 40000, 0xFFFFFF);
+    check(onlyFilled(buffer, 0xFFFFFF, 0), "circles centered off screen with extreme radii draw nothing");
+}
+
 void testLines() {
     Framebuffer buffer(30, 30);
     buffer.clear(0);
@@ -280,6 +378,8 @@ void testCustomField() {
 
 int main() {
     testRectanglesAndClipping();
+    testDegenerateRectangles();
+    testExtremeShapes();
     testLines();
     testCircleAndPolygon();
     testText();
