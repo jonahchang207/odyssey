@@ -121,10 +121,10 @@ That's the whole algorithm — about 60 lines of real code.
   invisible in spins and straight drives but tracks every real sideways slide
   backwards. Check wheel direction by pushing the robot, before touching
   offsets.
-- **Sensor dropouts are skipped, not differenced.** A tracking wheel or IMU
-  that can't be read (`PROS_ERR`) is left out of that tick, and its first
-  good reading afterwards only sets a new baseline, because a sensor that
-  loses power restarts its count from zero.
+- **Sensor dropouts are skipped, not differenced.** A tracking wheel that
+  can't be read (`PROS_ERR`) is left out of that tick, and its first good
+  reading afterwards only sets a new baseline, because a sensor that loses
+  power restarts its count from zero.
 - **Drive-motor wheels track each motor's change.** Averaging the motors'
   absolute positions would jump whenever one drops out or comes back with its
   encoder restarted: three motors at 200 in become two at 200 and one at 0,
@@ -132,6 +132,18 @@ That's the whole algorithm — about 60 lines of real code.
   Instead each motor's change since the last tick is averaged, and a motor
   that returns only sets a new baseline (after its encoder units are set
   again), so it can't move the total.
+- **IMU gaps up to 100 ms are bridged.** One failed IMU read doesn't lose any
+  rotation: the next good reading still holds everything the robot turned in
+  between, and it is applied on that tick. A longer gap means the IMU
+  rebooted and restarted from zero, so its first good reading only sets a new
+  baseline. So does a change faster than the sensor can measure (its gyro
+  tops out at 1000 deg/s), which can only be a reset. If a pair of wheels
+  supplied the heading while the IMU was out, that heading is subtracted from
+  the recovered rotation, so nothing is counted twice. While the gap lasts the
+  robot's translation is still integrated at the old heading, so a bridged
+  gap leaves a small position error that grows with its length (about
+  0.05 in for one tick at 50 in/s while turning at 10 rad/s) even though the
+  heading comes back exactly.
 
 <div class="odyssey-next" markdown>
 

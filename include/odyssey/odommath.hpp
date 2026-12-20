@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "odyssey/pose.hpp"
@@ -112,6 +114,79 @@ class MotorTravel {
         std::vector<float> baselines;
         std::vector<bool> valid;
         float total = 0;
+};
+
+/**
+ * @brief Heading change from an IMU, tolerant of brief read failures
+ *
+ * A V5 IMU that loses power reboots, recalibrates (reads fail for about 2
+ * seconds) and restarts its rotation at 0, so differencing across a long gap
+ * is wrong. A single failed read is different: the IMU kept running, and the
+ * rotation it measured is still in the next good reading. This class tells
+ * the two apart:
+ *
+ *  - a short gap is bridged, so the rotation that happened during it is
+ *    returned by the first good read and none is lost
+ *  - a long gap, or a change faster than the sensor can measure (which
+ *    means a reset or tare), is treated as a reset: the reading only sets a
+ *    new baseline
+ *  - if the caller applied a fallback heading (e.g. from a pair of wheels)
+ *    during a bridged gap, it is subtracted from the recovered rotation so
+ *    nothing is counted twice
+ *
+ * Pure data with no hardware dependency, so it can be tested on a computer.
+ */
+class ImuHeading {
+    public:
+        /**
+         * @param maximumGapMs longest failure that is bridged, milliseconds.
+         *        Longer is assumed to be a reboot
+         * @param maximumRateDegPerSec fastest rotation the sensor can
+         *        measure. The V5 IMU's gyro is full scale at 1000 deg/s
+         * @param slackDegrees tolerance added to the rate check, degrees
+         */
+        explicit ImuHeading(std::uint32_t maximumGapMs = 100, float maximumRateDegPerSec = 1000,
+                            float slackDegrees = 1);
+
+        /**
+         * @brief Heading change since the previous call
+         *
+         * @param rotationDegrees IMU rotation, degrees clockwise positive.
+         *        Non-finite means the read failed
+         * @param timeMs a millisecond clock. Wrap-around is handled
+         * @return the heading change to apply this tick, math radians (CCW
+         *         positive), or nullopt if the IMU can't supply one (the
+         *         caller should use its fallback)
+         */
+        std::optional<float> update(double rotationDegrees, std::uint32_t timeMs);
+
+        /**
+         * @brief Report a heading change the caller applied from a fallback
+         * while update() returned nothing
+         *
+         * Only counts while a read failure is being bridged. Heading applied
+         * on a tick that re-baselined happened before the new baseline, so it
+         * is ignored.
+         *
+         * @param deltaTheta heading applied, math radians (CCW positive)
+         */
+        void fallbackApplied(float deltaTheta);
+
+        /**
+         * @brief Forget the baseline so the next good read only re-baselines
+         */
+        void reset();
+
+    private:
+        std::uint32_t maximumGapMs;
+        float maximumRateDegPerSec;
+        float slackDegrees;
+
+        double baseline = 0;
+        std::uint32_t baselineTimeMs = 0;
+        bool valid = false;
+        bool failing = false;   // a read failed since the last good one
+        double fallbackSum = 0; // fallback heading applied while failing, math radians
 };
 
 } // namespace odyssey

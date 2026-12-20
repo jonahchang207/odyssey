@@ -5,6 +5,8 @@
 
 namespace odyssey {
 
+static constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+
 float verticalArc(WheelDelta wheel, float deltaTheta) {
     return wheel.distance - wheel.offset * deltaTheta;
 }
@@ -71,6 +73,62 @@ void MotorTravel::reset() {
     total = 0;
     baselines.clear();
     valid.clear();
+}
+
+ImuHeading::ImuHeading(std::uint32_t maximumGapMs, float maximumRateDegPerSec,
+                       float slackDegrees)
+    : maximumGapMs(maximumGapMs),
+      maximumRateDegPerSec(maximumRateDegPerSec),
+      slackDegrees(slackDegrees) {}
+
+std::optional<float> ImuHeading::update(double rotationDegrees, std::uint32_t timeMs) {
+    if (!std::isfinite(rotationDegrees)) {
+        if (valid) failing = true;
+        return std::nullopt;
+    }
+
+    const auto rebaseline = [&]() {
+        baseline = rotationDegrees;
+        baselineTimeMs = timeMs;
+        valid = true;
+        failing = false;
+        fallbackSum = 0;
+    };
+    if (!valid) {
+        rebaseline();
+        return std::nullopt;
+    }
+
+    // unsigned subtraction stays correct across a clock wrap
+    const std::uint32_t elapsed = timeMs - baselineTimeMs;
+    const double raw = rotationDegrees - baseline;
+    // a gap this long means the IMU rebooted. A change faster than the gyro
+    // can measure means it was reset or tared, whatever the gap
+    const bool tooLong = failing && elapsed > maximumGapMs;
+    const bool tooFast = std::fabs(raw) > maximumRateDegPerSec * elapsed / 1000.0 + slackDegrees;
+    if (tooLong || tooFast) {
+        rebaseline();
+        return std::nullopt;
+    }
+
+    // IMU rotation is clockwise positive; internal theta is CCW. Whatever
+    // the caller already applied from a fallback during the gap is removed
+    const double result = -raw * kDegToRad - fallbackSum;
+    baseline = rotationDegrees;
+    baselineTimeMs = timeMs;
+    failing = false;
+    fallbackSum = 0;
+    return static_cast<float>(result);
+}
+
+void ImuHeading::fallbackApplied(float deltaTheta) {
+    if (valid && failing) fallbackSum += deltaTheta;
+}
+
+void ImuHeading::reset() {
+    valid = false;
+    failing = false;
+    fallbackSum = 0;
 }
 
 } // namespace odyssey
