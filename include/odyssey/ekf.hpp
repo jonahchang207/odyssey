@@ -209,6 +209,8 @@ class Filter {
     Covariance covariance_{};
     /** field-frame velocity over the last prediction: in/s, in/s, rad/s */
     std::array<double, 3> velocity_{};
+    /** x and y the fusions have moved the estimate by in all, inches (see ShiftEquations) */
+    std::array<double, 2> correction_{};
     std::vector<mcl::ObservationResult> results_;
     /** a gated reading, linearized at the state it will be compared with */
     struct GatedReading {
@@ -261,20 +263,29 @@ class Filter {
         /** how far another step's distance along this direction may differ by noise alone */
         double tolerance;
     };
-    /** facing-pair equations summed as least-squares normal equations */
+    /**
+     * facing-pair equations summed as least-squares normal equations. Each
+     * pair's distance is the shift as it stood on its own update; fusions
+     * since then have already moved the estimate part of the way, so each
+     * equation is kept against the total correction at the time (odometry
+     * moves the robot and the estimate alike and leaves the shift alone) and
+     * solved against the total now. Nothing already corrected is applied twice
+     */
     struct ShiftEquations {
         double xx = 0;
         double xy = 0;
         double yy = 0;
         double bx = 0;
         double by = 0;
-        void add(const FacingPair &pair);
+        /** a pair measured when the corrections so far totaled (correctionX, correctionY) */
+        void add(const FacingPair &pair, double correctionX, double correctionY);
         void add(const ShiftEquations &other);
         /**
-         * The least-squares shift. When every pair points along one direction
-         * the shift is only known along it: the minimum-norm solution
+         * The least-squares shift left once the corrections total (correctionX,
+         * correctionY). When every pair points along one direction the shift
+         * is only known along it: the minimum-norm solution
          */
-        bool solve(double &shiftX, double &shiftY) const;
+        bool solve(double correctionX, double correctionY, double &shiftX, double &shiftY) const;
     };
     /**
      * The pairs along one direction (within 20 degrees of the first, either

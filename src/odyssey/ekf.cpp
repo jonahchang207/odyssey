@@ -404,8 +404,12 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
     if (!config_.correctHeading)
         gain[2] = 0; // heading stays on odometry; it remains a modeled state
 
-    state_.x += static_cast<float>(gain[0] * result.residual);
-    state_.y += static_cast<float>(gain[1] * result.residual);
+    const float correctionX = static_cast<float>(gain[0] * result.residual);
+    const float correctionY = static_cast<float>(gain[1] * result.residual);
+    state_.x += correctionX;
+    state_.y += correctionY;
+    correction_[0] += correctionX;
+    correction_[1] += correctionY;
     state_.theta = mcl::wrapAngle(state_.theta + static_cast<float>(gain[2] * result.residual));
 
     // Joseph form: P = (I - K H) P (I - K H)^T + K R K^T. Unlike the short
@@ -567,18 +571,24 @@ void Filter::weighAnomalies() {
             anomaly.known = false;
 }
 
-void Filter::ShiftEquations::add(const FacingPair &pair) {
+void Filter::ShiftEquations::add(const FacingPair &pair, double correctionX, double correctionY) {
+    const double along =
+        pair.distance + pair.directionX * correctionX + pair.directionY * correctionY;
     xx += pair.directionX * pair.directionX;
     xy += pair.directionX * pair.directionY;
     yy += pair.directionY * pair.directionY;
-    bx += pair.distance * pair.directionX;
-    by += pair.distance * pair.directionY;
+    bx += along * pair.directionX;
+    by += along * pair.directionY;
 }
 
-bool Filter::ShiftEquations::solve(double &shiftX, double &shiftY) const {
+bool Filter::ShiftEquations::solve(double correctionX, double correctionY, double &shiftX,
+                                   double &shiftY) const {
     const double trace = xx + yy;
     if (trace <= 0)
         return false;
+    // each equation direction . (correction + shift) = along, moved onto the shift
+    const double bx = this->bx - (xx * correctionX + xy * correctionY);
+    const double by = this->by - (xy * correctionX + yy * correctionY);
     const double determinant = xx * yy - xy * xy;
     if (determinant > kSingularFraction * trace * trace) {
         shiftX = (yy * bx - xy * by) / determinant;
@@ -650,7 +660,7 @@ bool Filter::weighFacingPairs(bool idle) {
         track.seen = true;
         double trackX = 0;
         double trackY = 0;
-        if (!track.equations.solve(trackX, trackY) ||
+        if (!track.equations.solve(correction_[0], correction_[1], trackX, trackY) ||
             std::fabs(pair.directionX * trackX + pair.directionY * trackY - pair.distance) >
                 pair.tolerance)
             track.contradicted = true;
@@ -674,13 +684,13 @@ bool Filter::weighFacingPairs(bool idle) {
     for (const FacingPair &pair : pairs_) {
         const std::size_t index = trackFor(pair);
         if (index < tracks_.size()) {
-            tracks_[index].equations.add(pair);
+            tracks_[index].equations.add(pair, correction_[0], correction_[1]);
             continue;
         }
         DirectionTrack track;
         track.directionX = pair.directionX;
         track.directionY = pair.directionY;
-        track.equations.add(pair);
+        track.equations.add(pair, correction_[0], correction_[1]);
         track.updates = 1;
         track.seen = true;
         tracks_.push_back(track);
@@ -699,6 +709,7 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
         std::isfinite(delta.theta))
         predict(delta, dtSeconds);
     const Pose predicted = state_;
+    const std::array<double, 2> correctionBefore = correction_;
 
     double qualitySum = 0;
     const double residualScale = config_.maximumResidual > 0 ? config_.maximumResidual : 1.0;
@@ -770,7 +781,7 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
         // moves the estimate
         double shiftX = 0;
         double shiftY = 0;
-        if (steady.solve(shiftX, shiftY)) {
+        if (steady.solve(correction_[0], correction_[1], shiftX, shiftY)) {
             state_.x += static_cast<float>(shiftX);
             state_.y += static_cast<float>(shiftY);
         }
@@ -792,7 +803,10 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     if (!isFinite(state_) || !isFinite(covariance_)) {
         // numerical failure: fall back to the odometry prediction and restart
         // the uncertainty rather than let NaN reach the driving pose
+        // (the window's pairs came from it too, and its corrections are undone)
         state_ = predicted;
+        correction_ = correctionBefore;
+        clearWindow();
         resetCovariance();
         status.finite = false;
         status.fusedCount = 0;

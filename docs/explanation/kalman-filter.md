@@ -271,7 +271,11 @@ reading near its gate, a sensor leaving its range) doesn't disturb a
 direction that is counting. Once a direction makes the count, the
 estimate jumps by the least-squares shift over every pair of every direction
 that made it, which also averages out range noise; a direction still short of
-it waits for the next re-acquisition.
+it waits for the next re-acquisition. Each pair counts only what fusions
+haven't corrected since its own update, so another wall that pulls the
+estimate part of the way during the window isn't applied twice, while
+driving (which moves the robot and the estimate alike) leaves the shift as
+it was.
 
 So an obstacle beside one sensor, or two unrelated readings on different
 axes, never moves the estimate, however long it lasts, and neither does a

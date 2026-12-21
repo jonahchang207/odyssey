@@ -664,6 +664,55 @@ void testShiftIsRelativeToTheFusedState() {
     check(status.reacquiring, "the gated facing pair re-acquires");
     check(error < 0.5, "the jump lands on the truth after a later fusion (error " +
                            std::to_string(error) + " in)");
+
+    // the same over a whole window: a shallower diagonal wall fuses on every
+    // update and pulls x 1 to 2 in closer each time while the facing pair
+    // stays 15 to 20 in off, past the gate. The jump must cover only what is
+    // left, not the window's average distance again
+    FieldModel box = FieldModel::rectangle(-50, 50, -50, 50);
+    box.segments.push_back({-50, 22.5f, 50, 37.5f});
+    ekf::Config windowConfig;
+    windowConfig.initialSigmaX = 3;
+    windowConfig.initialSigmaY = 0.05f;
+    const Pose windowTruth(13, 0, kPi / 2);
+    ekf::Filter windowed(windowConfig, box, sensors);
+    windowed.initialize(start);
+    std::vector<Observation> windowReadings;
+    for (std::size_t i = 0; i < sensors.size(); i++)
+        windowReadings.push_back({i, static_cast<float>(expectedRange(windowTruth, sensors[i], box)), 63});
+    double pulled = 0;
+    double landed = -1;
+    for (int i = 0; i < 10 && landed < 0; i++) {
+        const float before = windowed.pose().x;
+        const ekf::StepStatus step = windowed.step({}, windowReadings, 0.05f);
+        if (step.reacquiring)
+            landed = std::fabs(windowed.pose().x - windowTruth.x);
+        else
+            pulled += windowed.pose().x - before;
+    }
+    check(pulled > 3, "the diagonal wall pulls x during the window (" + std::to_string(pulled) +
+                          " in)");
+    check(landed >= 0 && landed < 0.5,
+          "a jump after fusions moved the estimate lands on the truth (error " +
+              std::to_string(landed) + " in)");
+
+    // driving along the shift moves the robot and the estimate alike: the
+    // shift stays 14 in, and the jump must be the whole of it
+    const std::vector<SensorModel> four = fourSensors();
+    const Pose driveStart(-7, 0, kPi / 2);
+    ekf::Filter driving = settledAt(ekf::Config{}, four, driveStart);
+    Pose driveTruth(driveStart.x + 14, driveStart.y, driveStart.theta);
+    OdometryDelta rightward;
+    rightward.rightward = 0.75f; // 15 in/s toward +x
+    double drivingError = -1;
+    for (int i = 0; i < 10 && drivingError < 0; i++) {
+        driveTruth = compose(driveTruth, rightward);
+        if (driving.step(rightward, readingsAt(driveTruth, four), 0.05f).reacquiring)
+            drivingError = std::fabs(driving.pose().x - driveTruth.x);
+    }
+    check(drivingError >= 0 && drivingError < 0.5,
+          "a jump while driving along the shift lands on the truth (error " +
+              std::to_string(drivingError) + " in)");
 }
 
 void testRecoveryIgnoresUnrelatedReadings() {
