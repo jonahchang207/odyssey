@@ -280,61 +280,79 @@ void Filter::predict(const mcl::OdometryDelta &delta, float dtSeconds) {
         velocity_ = {};
 }
 
-bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &result,
-                  StepStatus &status) {
+Filter::Screening Filter::screen(const mcl::Observation &observation) const {
+    Screening screening;
     const mcl::SensorModel &sensor = sensors_[observation.sensorIndex];
-    const RangeModel model = linearizeRange(state_, sensor, field_);
-    status.raycastCount++;
-    result.expectedRange = model.hit.range;
+    screening.model = linearizeRange(state_, sensor, field_);
+    const RangeModel &model = screening.model;
     if (!std::isfinite(model.hit.range)) {
-        result.rejection = mcl::ObservationRejection::NO_MAP_INTERSECTION;
-        return false;
+        screening.rejection = mcl::ObservationRejection::NO_MAP_INTERSECTION;
+        return screening;
     }
-    result.residual = observation.range - model.hit.range;
+    screening.residual = observation.range - model.hit.range;
     // the sensor's own accuracy at this range; also the scale for judging
     // whether two gated readings agree on a shift
-    const double rangeSigma =
+    screening.rangeSigma =
         std::max({static_cast<double>(config_.rangeSigmaMinimum),
                   static_cast<double>(config_.rangeSigmaFraction) * model.hit.range, 1.0e-3});
-    const auto gate = [&]() {
-        gated_.push_back({result.residual, model.jacobian[0], model.jacobian[1], rangeSigma});
-        result.rejection = mcl::ObservationRejection::RESIDUAL_GATE;
-        return false;
-    };
     if (model.hit.range > sensor.maximumRange) {
-        result.rejection = mcl::ObservationRejection::EXPECTED_OUT_OF_RANGE;
-        return false;
+        screening.rejection = mcl::ObservationRejection::EXPECTED_OUT_OF_RANGE;
+        return screening;
     }
     if (model.cosIncidence < std::cos(maximumIncidenceAngleRadians_)) {
-        result.rejection = mcl::ObservationRejection::OBLIQUE_INCIDENCE;
-        return false;
+        screening.rejection = mcl::ObservationRejection::OBLIQUE_INCIDENCE;
+        return screening;
     }
     if (model.distanceToSegmentEnd < config_.cornerMargin) {
-        result.rejection = mcl::ObservationRejection::NEAR_CORNER;
-        return false;
+        screening.rejection = mcl::ObservationRejection::NEAR_CORNER;
+        return screening;
     }
-    if (std::fabs(result.residual) > config_.maximumResidual)
-        return gate();
+    if (std::fabs(screening.residual) > config_.maximumResidual) {
+        screening.rejection = mcl::ObservationRejection::RESIDUAL_GATE;
+        return screening;
+    }
 
     // measurement noise: the sensor's own accuracy, plus how far the range
     // moves during the sensor's latency
     const std::array<double, 3> &h = model.jacobian;
     const double rangeRate = h[0] * velocity_[0] + h[1] * velocity_[1] + h[2] * velocity_[2];
-    const double measurementVariance =
-        square(rangeSigma) + square(rangeRate * config_.rangeLatency);
+    screening.measurementVariance =
+        square(screening.rangeSigma) + square(rangeRate * config_.rangeLatency);
 
+    double innovationVariance = screening.measurementVariance;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            innovationVariance += h[i] * covariance_[i][j] * h[j];
+    if (!std::isfinite(innovationVariance) || innovationVariance <= 0) {
+        screening.rejection = mcl::ObservationRejection::NONFINITE;
+        return screening;
+    }
+    screening.innovationVariance = innovationVariance;
+    if (square(screening.residual) / innovationVariance > config_.innovationGate)
+        screening.rejection = mcl::ObservationRejection::RESIDUAL_GATE;
+    return screening;
+}
+
+bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &result,
+                  StepStatus &status) {
+    const Screening screening = screen(observation);
+    status.raycastCount++;
+    const RangeModel &model = screening.model;
+    result.expectedRange = model.hit.range;
+    result.residual = screening.residual;
+    result.rejection = screening.rejection;
+    if (screening.rejection == mcl::ObservationRejection::RESIDUAL_GATE)
+        gated_.push_back(observation);
+    if (screening.rejection != mcl::ObservationRejection::NONE)
+        return false;
+
+    const std::array<double, 3> &h = model.jacobian;
+    const double measurementVariance = screening.measurementVariance;
+    const double innovationVariance = screening.innovationVariance;
     std::array<double, 3> covarianceTimesH{};
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j)
             covarianceTimesH[i] += covariance_[i][j] * h[j];
-    const double innovationVariance = h[0] * covarianceTimesH[0] + h[1] * covarianceTimesH[1] +
-                                      h[2] * covarianceTimesH[2] + measurementVariance;
-    if (!std::isfinite(innovationVariance) || innovationVariance <= 0) {
-        result.rejection = mcl::ObservationRejection::NONFINITE;
-        return false;
-    }
-    if (square(result.residual) / innovationVariance > config_.innovationGate)
-        return gate();
 
     std::array<double, 3> gain{};
     for (int i = 0; i < 3; ++i)
@@ -359,8 +377,22 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
             covariance_[i][j] += gain[i] * gain[j] * measurementVariance;
     stabilize(covariance_);
 
-    result.rejection = mcl::ObservationRejection::NONE;
     return true;
+}
+
+std::vector<Filter::GatedReading> Filter::gatedReadings() const {
+    std::vector<GatedReading> readings;
+    for (const mcl::Observation &observation : gated_) {
+        const Screening screening = screen(observation);
+        // a reading the fusions since have pulled inside the innovation gate
+        // still counts: it was gated, and the shift is what explains it. Only
+        // a reading that no longer meets a wall it can be compared with drops
+        if (screening.rejection == mcl::ObservationRejection::RESIDUAL_GATE ||
+            screening.rejection == mcl::ObservationRejection::NONE)
+            readings.push_back({screening.residual, screening.model.jacobian[0],
+                                screening.model.jacobian[1], screening.rangeSigma});
+    }
+    return readings;
 }
 
 bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX, double &shiftY) {
@@ -454,7 +486,9 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // estimate moves by the shift and the uncertainty is widened by the
     // initial sigmas so the walls pull it the rest of the way. The jump is not
     // limited by maximumResidual, which widening the covariance could never
-    // loosen. Heading is never moved. Without a pair of facing sensors in
+    // loosen. The gated readings are re-linearized at the final state first
+    // (see gatedReadings), because readings fused later in the step move the
+    // state the shift is added to. Heading is never moved. Without a pair of facing sensors in
     // range, a shift beyond maximumResidual cannot be recovered here: call
     // setPose or resetLocalization.
     // A long reading gated within maximumResidual while nothing at all fused
@@ -463,7 +497,7 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // as a person standing just outside the field, counts for nothing.
     double shiftX = 0;
     double shiftY = 0;
-    const bool shifted = facingShift(gated_, shiftX, shiftY);
+    const bool shifted = facingShift(gatedReadings(), shiftX, shiftY);
     bool gatedLong = false;
     for (const mcl::ObservationResult &result : results_)
         gatedLong = gatedLong || (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE &&

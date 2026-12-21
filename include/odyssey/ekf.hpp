@@ -171,7 +171,7 @@ class Filter {
     /** field-frame velocity over the last prediction: in/s, in/s, rad/s */
     std::array<double, 3> velocity_{};
     std::vector<mcl::ObservationResult> results_;
-    /** a reading rejected by a residual gate, kept to look for a pose shift */
+    /** a gated reading, linearized at the state it will be compared with */
     struct GatedReading {
         double residual;
         /** d(range) / d(x, y); its magnitude is 1 / cos(incidence) */
@@ -180,10 +180,22 @@ class Filter {
         /** the reading's own noise, in inches of range */
         double sigma;
     };
-    /** readings gated by residual this step */
-    std::vector<GatedReading> gated_;
+    /** readings rejected by a residual gate this step, to look for a pose shift */
+    std::vector<mcl::Observation> gated_;
     /** consecutive steps with evidence the estimate is off (see recoverySteps) */
     std::size_t longGatedSteps_ = 0;
+
+    /** how a reading compares with the map at the current state */
+    struct Screening {
+        RangeModel model;
+        double residual = 0;
+        double rangeSigma = 0;
+        /** S = H P H^T + R, set once the reading passes the residual limit */
+        double innovationVariance = 0;
+        double measurementVariance = 0;
+        /** NONE if every gate passes */
+        mcl::ObservationRejection rejection = mcl::ObservationRejection::NONE;
+    };
 
     void resetCovariance();
     void predict(const mcl::OdometryDelta &delta, float dtSeconds);
@@ -193,6 +205,14 @@ class Filter {
      */
     static bool facingShift(const std::vector<GatedReading> &gated, double &shiftX,
                             double &shiftY);
+    /** Run every gate on a reading at the current state and covariance. */
+    Screening screen(const mcl::Observation &observation) const;
+    /**
+     * Re-linearize the readings gated this step at the current state and keep
+     * that still meet a wall they can be compared with, so a shift is measured against the state it
+     * will be added to rather than the intermediate states they were gated at.
+     */
+    std::vector<GatedReading> gatedReadings() const;
     bool fuse(const mcl::Observation &observation, mcl::ObservationResult &result,
               StepStatus &status);
 };

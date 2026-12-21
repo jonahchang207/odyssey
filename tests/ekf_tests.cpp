@@ -578,6 +578,41 @@ void testRecoveryBeyondTheGate() {
                                      std::to_string(turned.worstAfter) + " in)");
 }
 
+void testShiftIsRelativeToTheFusedState() {
+    // A reading that fuses later in the step moves the estimate after the
+    // facing pair was gated; the jump must be measured from the state it is
+    // added to. Sensor 2 faces a diagonal wall (slope 0.4), so a 14 in shift in
+    // x changes its range by only 5.6 in: it fuses, and a wide x prior lets it
+    // pull x most of the way before the jump. The facing right and left
+    // sensors are 14 in off and gated by the fixed limit
+    FieldModel field = kField;
+    field.segments.push_back({-50, 30, 50, 70});
+    std::vector<SensorModel> sensors(3);
+    sensors[0].yaw = 90;
+    sensors[1].yaw = -90;
+    sensors[2].yaw = 0;
+    ekf::Config config;
+    config.recoverySteps = 1;
+    config.initialSigmaX = 5;
+    config.initialSigmaY = 0.05f;
+    const Pose start(-7, 0, kPi / 2);
+    const Pose truth(7, 0, kPi / 2);
+    ekf::Filter filter(config, field, sensors);
+    filter.initialize(start);
+    std::vector<Observation> readings;
+    for (std::size_t i = 0; i < sensors.size(); i++)
+        readings.push_back({i, static_cast<float>(expectedRange(truth, sensors[i], field)), 63});
+    const ekf::StepStatus status = filter.step({}, readings, 0.05f);
+    const double error = std::hypot(filter.pose().x - truth.x, filter.pose().y - truth.y);
+    std::cout << "  fused after the gated pair, then jumped: fused " << status.fusedCount
+              << ", final error " << error << " in\n";
+    check(filter.observationResults()[2].rejection == ObservationRejection::NONE,
+          "the diagonal wall reading fuses");
+    check(status.reacquiring, "the gated facing pair re-acquires");
+    check(error < 0.5, "the jump lands on the truth after a later fusion (error " +
+                           std::to_string(error) + " in)");
+}
+
 void testRecoveryIgnoresUnrelatedReadings() {
     const std::vector<SensorModel> sensors = fourSensors();
     const Pose start(0, 0, kPi / 2);
@@ -757,6 +792,7 @@ int main() {
     testLatencyNoise();
     testRecovery();
     testRecoveryBeyondTheGate();
+    testShiftIsRelativeToTheFusedState();
     testRecoveryIgnoresUnrelatedReadings();
     testCornerMargin();
     testCovarianceHealth();
