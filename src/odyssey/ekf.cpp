@@ -739,13 +739,16 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
                      result.residual > 0 && result.residual <= config_.maximumResidual &&
                      !matchesAnomaly(result.observation.sensorIndex, result.residual,
                                      result.observation.range));
-    const bool onlyLong = gatedLong && status.fusedCount == 0;
+    // an update with nothing fused says nothing against a shift, whatever it
+    // did read: a direction being tracked spans it (see weighFacingPairs)
+    const bool idle = status.fusedCount == 0;
+    const bool onlyLong = gatedLong && idle;
     relinearizeGated(status);
     if (config_.recoverySteps > 0)
         weighAnomalies();
     findFacingPairs(gatedReadings_, pairs_);
-    const bool shifted = weighFacingPairs(onlyLong);
-    if (shifted || onlyLong)
+    const bool shifted = weighFacingPairs(idle);
+    if (shifted || onlyLong || (idle && !tracks_.empty()))
         longGatedSteps_++;
     else
         clearWindow();

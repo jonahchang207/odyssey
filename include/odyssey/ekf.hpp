@@ -339,8 +339,8 @@ class Filter {
      * its direction's track extends it, one that disagrees restarts it, and a
      * direction seen for the first time starts one. A track not seen this
      * step ends, unless the step had no pair at all and nothing fused
-     * (`idle`), which it spans. False if no pair this step is evidence of a
-     * shift
+     * (`idle`, whatever it read), which it spans. False if no pair this step
+     * is evidence of a shift
      */
     bool weighFacingPairs(bool idle);
     /** forget the window and its direction tracks */

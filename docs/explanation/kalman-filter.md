@@ -263,8 +263,8 @@ what noise explains (2 sigma of the difference of two such distances); a pair
 that disagrees, or an update with pairs but none along it, starts that
 direction's count again. So a partner robot driving about never accumulates,
 and neither does a robot crossing a beam for fewer than `recoverySteps`
-updates. An update with no pair at all and nothing fused (every reading
-gated) says nothing against any direction: it counts toward the window
+updates. An update with no pair at all and nothing fused (whatever it read:
+gated, blocked or out of range) says nothing against any direction: it counts toward the window
 without breaking a direction's count, so a pair that shows only on alternate
 updates still recovers. A pair on the other axis that comes and goes (a
 reading near its gate, a sensor leaving its range) doesn't disturb a

@@ -816,6 +816,27 @@ void testSteadyShiftWindow() {
           "an x pair seen on every other update, with nothing fused between, recovers (took " +
               std::to_string(gapRecovered) + ")");
 
+    // the same, but with no long reading inside maximumResidual: the back
+    // sensor is blocked short instead and the x readings are 14 in off, past
+    // the 12 in limit. An update with nothing fused still says nothing
+    // against the x track
+    ekf::Filter farGaps = settledAt(ekf::Config{}, sensors, offset);
+    int farRecovered = 0;
+    for (int i = 1; i <= 60 && farRecovered == 0; i++) {
+        std::vector<Observation> readings = readingsAt(shifted, sensors);
+        readings[0].range = 0;
+        readings[2].range -= 20;
+        if (i % 2 == 0)
+            readings[1].range -= 12;
+        farGaps.step({}, readings, 0.05f);
+        if (std::fabs(farGaps.pose().x - shifted.x) < 1)
+            farRecovered = i;
+    }
+    check(farRecovered > 0 && farRecovered <= static_cast<int>(ekf::Config{}.recoverySteps),
+          "an x pair beyond maximumResidual seen on every other update, with nothing fused "
+          "between, recovers (took " +
+              std::to_string(farRecovered) + ")");
+
     // a window of steady pairs broken by an update with no agreeing pair (both
     // short readings 7 in further off): the pairs before it don't move the
     // estimate on their own, and the next unbroken window recovers
