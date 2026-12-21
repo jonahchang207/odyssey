@@ -344,11 +344,12 @@ void localizationUpdate() {
     next.localizedPose = localizedPose;
     next.outputPose = outputPose;
     next.odometryToLocalizedDistance = odometry.pose.distance(localizedPose);
+    // a clockwise-positive difference is the negative of the math-frame one
     next.odometryToLocalizedHeadingDegrees =
-        mcl::shortestAngleDifference(localizedPose.theta, odometry.pose.theta);
+        -radToDeg(mcl::shortestAngleDifference(localizedPose.theta, odometry.pose.theta));
     next.varianceX = step.estimate.varianceX;
     next.varianceY = step.estimate.varianceY;
-    next.sigmaThetaDegrees = step.estimate.sigmaTheta;
+    next.sigmaThetaDegrees = radToDeg(step.estimate.sigmaTheta);
     next.effectiveSampleSize = step.effectiveSampleSize;
     next.measurementQuality = step.measurementQuality;
     next.validSensorCount = step.validSensorCount;
@@ -570,13 +571,11 @@ LocalizationStatus getLocalizationStatus() {
     LocalizationStatus snapshot = latestStatus;
     statusMutex.give();
     snapshot.mode = activeMode.load();
-    // the service works in math radians; the status reports compass degrees
+    // the service keeps poses in math radians; the status reports compass
+    // degrees (the *Degrees fields are stored in degrees already)
     snapshot.odometryPose = convertPose(snapshot.odometryPose, false);
     snapshot.localizedPose = convertPose(snapshot.localizedPose, false);
     snapshot.outputPose = convertPose(snapshot.outputPose, false);
-    // a clockwise-positive difference is the negative of the math-frame one
-    snapshot.odometryToLocalizedHeadingDegrees = -radToDeg(snapshot.odometryToLocalizedHeadingDegrees);
-    snapshot.sigmaThetaDegrees = radToDeg(snapshot.sigmaThetaDegrees);
     return snapshot;
 }
 
