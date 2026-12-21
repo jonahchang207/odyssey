@@ -753,18 +753,18 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     else
         clearWindow();
     // Re-acquire once a direction's pairs have agreed for recoverySteps
-    // updates in a row, counted on an update with a pair along it, or, with
-    // no direction still being tracked, once the window has run that long on
-    // long readings alone (only widening). A direction still short of the
-    // count holds the window open, so one that restarted catches up instead
-    // of the window ending without it
+    // updates in a row, counted on an update with a pair along it. A window
+    // that runs that long without one (long readings alone, or pairs that
+    // keep contradicting each other) only widens; a direction still short of
+    // the count carries on, so one that restarted catches up instead of the
+    // window ending without it
     ShiftEquations steady;
     for (const DirectionTrack &track : tracks_)
         if (track.seen && track.updates >= config_.recoverySteps)
             steady.add(track.equations);
     const bool directionReady = steady.xx + steady.yy > 0;
     if (config_.recoverySteps > 0 &&
-        (directionReady || (longGatedSteps_ >= config_.recoverySteps && tracks_.empty()))) {
+        (directionReady || longGatedSteps_ >= config_.recoverySteps)) {
         // the least-squares shift over those directions. One that came later
         // or broke off (a robot crossing a beam for a few updates) never
         // moves the estimate
@@ -777,7 +777,10 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
         // sensors' anomalies stay: one the jump moved past no longer matches
         // and is forgotten in recoverySteps updates, and one across it (a
         // reading over a low element on the other axis) still holds
-        clearWindow();
+        if (directionReady)
+            clearWindow();
+        else
+            longGatedSteps_ = 0;
         covariance_[0][0] += square(config_.initialSigmaX);
         covariance_[1][1] += square(config_.initialSigmaY);
         if (config_.correctHeading)

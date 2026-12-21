@@ -837,6 +837,32 @@ void testSteadyShiftWindow() {
           "between, recovers (took " +
               std::to_string(farRecovered) + ")");
 
+    // only the side sensors, nothing fusing, a long reading inside the limit
+    // every update, and a partner robot that makes the pairs disagree on
+    // alternate updates (5 in, then 12.5 in): no direction ever makes the
+    // count, but the window still widens instead of staying tight for good
+    const std::vector<SensorModel> sides = {sensors[1], sensors[3]};
+    const Pose sideStart(-7, 0, kPi / 2);
+    ekf::Filter contradicted(ekf::Config{}, kField, sides);
+    contradicted.initialize(sideStart);
+    for (int i = 0; i < 60; i++)
+        contradicted.step({}, readingsAt(sideStart, sides), 0.05f);
+    const double tightSigma = std::sqrt(contradicted.covariance()[0][0]);
+    int contradictionWidened = 0;
+    for (int i = 1; i <= 20 && contradictionWidened == 0; i++) {
+        std::vector<Observation> readings = readingsAt(sideStart, sides);
+        readings[1].range += i % 2 ? 8.0f : 12.0f;  // left long
+        readings[0].range -= i % 2 ? 9.5f : 21.0f; // right short, by a partner robot
+        if (contradicted.step({}, readings, 0.05f).reacquiring)
+            contradictionWidened = i;
+    }
+    check(contradictionWidened > 0 && contradictionWidened <= static_cast<int>(ekf::Config{}.recoverySteps),
+          "a window of pairs that keep contradicting each other still widens (at update " +
+              std::to_string(contradictionWidened) + ")");
+    check(std::sqrt(contradicted.covariance()[0][0]) > 2 * tightSigma,
+          "and the uncertainty grows (sigmaX " +
+              std::to_string(std::sqrt(contradicted.covariance()[0][0])) + ")");
+
     // a window of steady pairs broken by an update with no agreeing pair (both
     // short readings 7 in further off): the pairs before it don't move the
     // estimate on their own, and the next unbroken window recovers

@@ -98,7 +98,10 @@ struct Config {
      * mode always shows the recovered estimate.
      *
      * A long reading gated within maximumResidual while nothing at all fused
-     * also counts, but only widens the uncertainty. Without a pair of facing
+     * also counts, but only widens the uncertainty, and so does a window that
+     * runs recoverySteps updates with no direction ready (pairs that keep
+     * contradicting each other); a direction still counting carries on.
+     * Without a pair of facing
      * sensors in range, a shift beyond maximumResidual cannot be recovered
      * automatically: call setPose or resetLocalization. 0 disables recovery
      */

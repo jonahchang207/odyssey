@@ -316,9 +316,12 @@ blocked, and keeps being fused.
 
 Two other cases do not move the estimate. A long reading gated within
 `maximumResidual` while *nothing* fused only widens $P$, since there is no
-second wall to measure a shift against. A lone long reading while the other
-walls agree, such as a person standing just outside the field, counts for
-nothing.
+second wall to measure a shift against. A window that runs `recoverySteps`
+updates with no direction ready, such as pairs that a partner robot keeps
+making disagree, also only widens $P$ rather than staying tight for good; a
+direction still counting carries on and can still make the jump. A lone
+long reading while the other walls agree, such as a person standing just
+outside the field, counts for nothing.
 
 !!! note "CORRECTION mode only follows recoveries up to 8 in"
     The localization service compares the filter's estimate with the pose it
