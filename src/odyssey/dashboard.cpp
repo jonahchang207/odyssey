@@ -54,6 +54,9 @@ std::atomic<bool> active {false};
 // leaves nothing behind.
 std::atomic<std::uint32_t> pauseRequested {0};
 std::atomic<std::uint32_t> pauseAcknowledged {0};
+// true between the end of a paused iteration (controller released) and the
+// start of the next, so a repeated pause can return without waiting
+std::atomic<bool> idle {false};
 // the dashboard task's own handle, set when it starts
 std::atomic<pros::task_t> dashboardHandle {nullptr};
 
@@ -389,8 +392,11 @@ void dashboardLoop() {
     dashboardHandle.store(pros::c::task_get_current());
     std::uint32_t wake = pros::millis();
     while (true) {
-        // Read the request count before active: a request counted after we
-        // saw active == true is then acknowledged on the next iteration.
+        // Clear idle before reading active: a pause that still sees idle set
+        // stored active == false first, so this iteration sees it. Read the
+        // request count before active: a request counted after we saw
+        // active == true is then acknowledged on the next iteration.
+        idle.store(false);
         const std::uint32_t requested = pauseRequested.load();
         const bool paused = !active.load();
         if (paused || requested != pauseAcknowledged.load()) {
@@ -401,6 +407,7 @@ void dashboardLoop() {
             releaseControllerScreen();
             resumePending = true; // redraw once resumed: the screen was the caller's meanwhile
             pauseAcknowledged.store(requested);
+            if (paused) idle.store(true);
         }
         if (!paused) {
             const std::uint32_t nowMs = pros::millis(); // after any release: it blocks
@@ -477,6 +484,11 @@ void pauseDashboard() {
     active.store(false);
     // the dashboard task would only wait on itself
     if (pros::c::task_get_current() == dashboardHandle.load()) return;
+    // Already paused with the controller released, and the task's next
+    // iteration will see active == false: nothing left to wait for. Read
+    // after the store above (both sequentially consistent), so a repeated
+    // call costs nothing.
+    if (idle.load()) return;
     // The task finishes a frame in flight, then clears the controller lines it
     // wrote and acknowledges this request. Nothing is held while waiting, so
     // a caller deleted here (a competition task on a mode change) strands
