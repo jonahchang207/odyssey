@@ -144,9 +144,14 @@ class ImuHeading {
          * @param maximumRateDegPerSec fastest rotation the sensor can
          *        measure. The V5 IMU's gyro is full scale at 1000 deg/s
          * @param slackDegrees tolerance added to the rate check, degrees
+         * @param sampleAllowanceMs extra time credited to the rate check,
+         *        milliseconds. The IMU produces samples on its own ~10 ms
+         *        clock, not in step with the odometry loop, so one tick can
+         *        hold two samples' worth of rotation. The default is two
+         *        sample periods
          */
         explicit ImuHeading(std::uint32_t maximumGapMs = 100, float maximumRateDegPerSec = 1000,
-                            float slackDegrees = 1);
+                            float slackDegrees = 1, std::uint32_t sampleAllowanceMs = 20);
 
         /**
          * @brief Heading change since the previous call
@@ -181,6 +186,7 @@ class ImuHeading {
         std::uint32_t maximumGapMs;
         float maximumRateDegPerSec;
         float slackDegrees;
+        std::uint32_t sampleAllowanceMs;
 
         double baseline = 0;
         std::uint32_t baselineTimeMs = 0;

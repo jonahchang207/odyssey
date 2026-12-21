@@ -137,7 +137,10 @@ That's the whole algorithm — about 60 lines of real code.
   between, and it is applied on that tick. A longer gap means the IMU
   rebooted and restarted from zero, so its first good reading only sets a new
   baseline. So does a change faster than the sensor can measure (its gyro
-  tops out at 1000 deg/s), which can only be a reset. If a pair of wheels
+  tops out at 1000 deg/s), which can only be a reset. The IMU samples on its
+  own 10 ms clock, not in step with the odometry loop, so one tick can hold
+  two samples' worth of rotation; the rate check therefore allows 20 ms more
+  than the tick's length, plus 1 degree. If a pair of wheels
   supplied the heading while the IMU was out, that heading is subtracted from
   the recovered rotation, so nothing is counted twice. While the gap lasts the
   robot's translation is still integrated at the old heading, so a bridged

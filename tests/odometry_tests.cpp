@@ -420,6 +420,66 @@ void testImuHeadingImplausibleJump() {
     near(tracker.update(125, 30).value_or(99), -5 * kPi / 180, 1e-6, "baseline is the jump");
 }
 
+/**
+ * Spins a quantized IMU at a constant rate. The IMU produces a new sample on
+ * its own 10 ms clock, so the reading only changes at sample instants and
+ * one odometry tick can span two samples. Ticks alternate between the given
+ * lengths. Returns the number of ticks that did not return a heading change
+ * (after the first), and the summed heading against the truth.
+ */
+struct QuantizedSpin {
+        int rebaselines = 0;
+        double summed = 0;   // math radians returned by the tracker
+        double truthRad = 0; // math radians between the first and last sample
+};
+
+QuantizedSpin spinQuantized(odyssey::ImuHeading tracker, double degPerSecCw,
+                            const std::vector<std::uint32_t>& tickLengthsMs, int ticks) {
+    QuantizedSpin out;
+    std::uint32_t timeMs = 9;
+    double firstReading = 0, lastReading = 0;
+    for (int i = 0; i < ticks; i++) {
+        timeMs += tickLengthsMs[i % tickLengthsMs.size()];
+        lastReading = degPerSecCw * (timeMs / 10 * 10) / 1000.0;
+        if (i == 0) firstReading = lastReading;
+        const std::optional<float> result = tracker.update(lastReading, timeMs);
+        if (result) out.summed += *result;
+        else if (i > 0) out.rebaselines++;
+    }
+    out.truthRad = -(lastReading - firstReading) * kPi / 180;
+    return out;
+}
+
+void testImuHeadingSampleClockJitter() {
+    // 650 deg/s, ticks of 9 and 11 ms against a 10 ms IMU clock: an 11 ms
+    // tick can hold two samples (13 deg) while 1000 * 0.011 + 1 allows 12
+    QuantizedSpin spin = spinQuantized(odyssey::ImuHeading(), 650, {11, 9}, 400);
+    check(spin.rebaselines == 0, "fast spin with sample clock jitter never re-baselines");
+    near(spin.summed, spin.truthRad, 1e-3, "fast spin keeps every degree of rotation");
+
+    // full scale with more jitter
+    spin = spinQuantized(odyssey::ImuHeading(), 1000, {8, 12, 9, 11}, 400);
+    check(spin.rebaselines == 0, "full-scale spin with jittered ticks never re-baselines");
+    near(spin.summed, spin.truthRad, 1e-3, "full-scale spin keeps every degree");
+}
+
+void testImuHeadingResetStillCaught() {
+    // the sample allowance must not let a real reset through
+    odyssey::ImuHeading tracker;
+    double reading = 0;
+    std::uint32_t timeMs = 0;
+    tracker.update(reading, timeMs);
+    for (int i = 0; i < 40; i++) {
+        reading += 10; // 400 degrees at 1000 deg/s
+        timeMs += 10;
+        check(tracker.update(reading, timeMs).has_value(), "accumulating without a reset");
+    }
+    timeMs += 10;
+    check(!tracker.update(0, timeMs).has_value(), "reset from 400 degrees to 0 is caught");
+    timeMs += 10;
+    near(tracker.update(5, timeMs).value_or(99), -5 * kPi / 180, 1e-6, "tracking resumes");
+}
+
 void testImuHeadingTimeWrap() {
     odyssey::ImuHeading tracker;
     const std::uint32_t start = 0xFFFFFFF0u;
@@ -537,6 +597,8 @@ int main() {
     testImuHeadingFallbackAfterRebaseline();
     testImuHeadingImplausibleJump();
     testImuHeadingTimeWrap();
+    testImuHeadingSampleClockJitter();
+    testImuHeadingResetStillCaught();
     testImuDropoutEndToEnd();
 
     if (failures != 0) {

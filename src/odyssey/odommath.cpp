@@ -76,10 +76,11 @@ void MotorTravel::reset() {
 }
 
 ImuHeading::ImuHeading(std::uint32_t maximumGapMs, float maximumRateDegPerSec,
-                       float slackDegrees)
+                       float slackDegrees, std::uint32_t sampleAllowanceMs)
     : maximumGapMs(maximumGapMs),
       maximumRateDegPerSec(maximumRateDegPerSec),
-      slackDegrees(slackDegrees) {}
+      slackDegrees(slackDegrees),
+      sampleAllowanceMs(sampleAllowanceMs) {}
 
 std::optional<float> ImuHeading::update(double rotationDegrees, std::uint32_t timeMs) {
     if (!std::isfinite(rotationDegrees)) {
@@ -103,9 +104,12 @@ std::optional<float> ImuHeading::update(double rotationDegrees, std::uint32_t ti
     const std::uint32_t elapsed = timeMs - baselineTimeMs;
     const double raw = rotationDegrees - baseline;
     // a gap this long means the IMU rebooted. A change faster than the gyro
-    // can measure means it was reset or tared, whatever the gap
+    // can measure means it was reset or tared, whatever the gap. The IMU
+    // samples on its own clock, so a tick can hold more rotation than its
+    // length suggests: credit the sample period on top of the elapsed time
     const bool tooLong = failing && elapsed > maximumGapMs;
-    const bool tooFast = std::fabs(raw) > maximumRateDegPerSec * elapsed / 1000.0 + slackDegrees;
+    const bool tooFast =
+        std::fabs(raw) > maximumRateDegPerSec * (elapsed + sampleAllowanceMs) / 1000.0 + slackDegrees;
     if (tooLong || tooFast) {
         rebaseline();
         return std::nullopt;
