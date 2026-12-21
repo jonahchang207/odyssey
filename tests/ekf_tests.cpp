@@ -798,31 +798,42 @@ void testSteadyShiftWindow() {
           "a pair coming and going on one axis doesn't restart the window on the other (took " +
               std::to_string(xRecovered) + ")");
 
-    // a window of steady pairs that ends on a step with no agreeing pair (both
-    // short readings 7 in further off) still jumps by the window's shift
+    // a window of steady pairs broken by an update with no agreeing pair (both
+    // short readings 7 in further off): the pairs before it don't move the
+    // estimate on their own, and the next unbroken window recovers
     const FieldModel box = FieldModel::rectangle(-40, 40, -40, 40);
     const Pose origin(0, 0, kPi / 2);
     const Pose collided(8, 8, kPi / 2);
-    ekf::Filter ending(ekf::Config{}, box, sensors);
-    ending.initialize(origin);
+    ekf::Filter broken(ekf::Config{}, box, sensors);
+    broken.initialize(origin);
     for (int i = 0; i < 40; i++)
-        ending.step({}, readingsAt(origin, sensors, nullptr, 0, box), 0.05f);
-    bool jumped = false;
-    for (int i = 1; i <= static_cast<int>(ekf::Config{}.recoverySteps); i++) {
+        broken.step({}, readingsAt(origin, sensors, nullptr, 0, box), 0.05f);
+    const int window = static_cast<int>(ekf::Config{}.recoverySteps);
+    for (int i = 1; i <= window; i++) {
         std::vector<Observation> readings = readingsAt(collided, sensors, nullptr, 0, box);
-        if (i == static_cast<int>(ekf::Config{}.recoverySteps)) {
+        if (i == window) {
             readings[0].range -= 7;
             readings[1].range -= 7;
         }
-        jumped = ending.step({}, readings, 0.05f).reacquiring;
+        broken.step({}, readings, 0.05f);
     }
-    check(jumped, "a window ending on a step without a pair re-acquires");
+    near(std::hypot(broken.pose().x - origin.x, broken.pose().y - origin.y), 0, 0.5,
+         "a broken window doesn't jump on the pairs before the break");
+    for (int i = 1; i <= window; i++)
+        broken.step({}, readingsAt(collided, sensors, nullptr, 0, box), 0.05f);
+    near(std::hypot(broken.pose().x - collided.x, broken.pose().y - collided.y), 0, 0.5,
+         "the next unbroken window recovers");
 
     // the back sensor reads 11 in long throughout (it sees over a low
-    // element) while the robot recovers from a 14 in shove along x. On one
-    // update a robot crossing the front beam makes that reading 11 in short:
-    // a y pair seen once must not get into the jump
-    for (const int crossing : {1, 3, 4}) {
+    // element) while the robot recovers from a 14 in shove along x. For a
+    // few updates a robot crossing the front beam makes that reading 11 in
+    // short: a y pair seen on fewer than recoverySteps updates must not get
+    // into the jump
+    const auto crossingRuns = {std::make_pair(1, 1), std::make_pair(3, 1), std::make_pair(1, 2),
+                               std::make_pair(3, 2), std::make_pair(1, 4), std::make_pair(2, 3)};
+    for (const auto &[crossing, length] : crossingRuns) {
+        const std::string name = std::to_string(length) + "-update crossing from update " +
+                                 std::to_string(crossing);
         const auto withLowElement = [&](const Pose &pose) {
             std::vector<Observation> readings = readingsAt(pose, sensors);
             readings[2].range += 11;
@@ -835,14 +846,12 @@ void testSteadyShiftWindow() {
         const Pose shoved(crossed.pose().x + 14, crossed.pose().y, kPi / 2);
         for (int i = 1; i <= 60; i++) {
             std::vector<Observation> readings = withLowElement(shoved);
-            if (i == crossing)
+            if (i >= crossing && i < crossing + length)
                 readings[0].range -= 11;
             crossed.step({}, readings, 0.05f);
         }
-        near(crossed.pose().x, shoved.x, 1.0,
-             "the x shift recovers past a one-update crossing on update " + std::to_string(crossing));
-        near(crossed.pose().y, shoved.y, 1.0,
-             "a one-update crossing on update " + std::to_string(crossing) + " doesn't move y");
+        near(crossed.pose().x, shoved.x, 1.0, "the x shift recovers past a " + name);
+        near(crossed.pose().y, shoved.y, 1.0, "a " + name + " doesn't move y");
     }
 
     // no collision: the side sensors drop out, the back reads 11 in long over
@@ -878,8 +887,13 @@ void testSteadyShiftWindow() {
     countAllocations = false;
     check(allocationCount == 0, "a step with gated readings allocates nothing (" +
                                     std::to_string(allocationCount) + " allocations)");
-    near(std::hypot(ending.pose().x - collided.x, ending.pose().y - collided.y), 0, 0.5,
-         "a window ending on a step without a pair jumps by the window's shift");
+
+    // a copy of a filter re-acquires like the original
+    const ekf::Filter original = settledAt(ekf::Config{}, sensors, start);
+    ekf::Filter copy(original);
+    for (int i = 0; i < 40; i++)
+        copy.step({}, readingsAt(truth, sensors), 0.05f);
+    near(copy.pose().x, truth.x, 1.0, "a copied filter re-acquires");
 }
 
 void testFacingPairMustBeConsistent() {

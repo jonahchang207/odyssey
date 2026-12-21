@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <vector>
 
 #include "odyssey/mcl.hpp"
@@ -72,16 +71,15 @@ struct Config {
      * gated with one reading longer and one shorter than expected, both
      * implying the same shift of the robot, before the filter re-acquires.
      * The two must agree within 2 sigma of their combined range noise, and
-     * the shift must stay steady over the whole window: if a pair moves it
-     * by more than noise explains along a direction the window has already
-     * measured (a partner robot driving about), counting starts again. A
-     * direction only counts once pairs along it on two different updates
-     * agree, so a robot crossing a beam for one update never gets into the
-     * jump (with recoverySteps = 1 there is no second update to wait for).
-     * The filter then moves the estimate by the least-squares shift over the
-     * window's agreed pairs, even when the last update only counted a long
-     * reading, and widens its uncertainty by the initial sigmas. Obstacles only ever shorten readings, so a facing long
-     * and short pair that agree on the shift mean the estimate itself is off,
+     * each direction is judged on its own: pairs along it must be seen on
+     * every one of those updates, and agree with each other within what
+     * noise explains, or its count starts again (a partner robot driving
+     * about, or crossing a beam for fewer updates). A pair on the other axis
+     * coming or going doesn't disturb it. The filter then moves the estimate
+     * by the least-squares shift over every direction that made the count
+     * and widens its uncertainty by the initial sigmas. Obstacles only ever
+     * shorten readings, so a facing long and short pair that agree on the
+     * shift mean the estimate itself is off,
      * e.g. after a collision. This relies on the map holding only surfaces
      * the sensors see at their mounting height: a low element they can see
      * over makes readings longer than the map predicts. The jump is not
@@ -220,18 +218,6 @@ class Filter {
         double distance;
         /** how far another step's distance along this direction may differ by noise alone */
         double tolerance;
-        /** what this step made of the pair, worked out in step() */
-        enum class Verdict : std::uint8_t {
-            /** nothing to compare it with yet (or, in pending_, not compared this step) */
-            NEW,
-            /** agrees with the window */
-            STEADY,
-            /** agrees with a pending pair from an earlier step (or, in pending_, was agreed with) */
-            CONFIRMS,
-            /** disagrees with a pending pair (or, in pending_, was disagreed with) */
-            CONTRADICTS
-        };
-        Verdict verdict = Verdict::NEW;
     };
     /** facing-pair equations summed as least-squares normal equations */
     struct ShiftEquations {
@@ -241,13 +227,26 @@ class Filter {
         double bx = 0;
         double by = 0;
         void add(const FacingPair &pair);
+        void add(const ShiftEquations &other);
         /**
          * The least-squares shift. When every pair points along one direction
          * the shift is only known along it: the minimum-norm solution
          */
         bool solve(double &shiftX, double &shiftY) const;
-        /** whether the pairs so far pin down the shift along a unit direction */
-        bool determines(double directionX, double directionY) const;
+    };
+    /**
+     * The pairs along one direction (within 20 degrees of the first, either
+     * way round) on consecutive updates that agreed with each other
+     */
+    struct DirectionTrack {
+        double directionX = 0;
+        double directionY = 0;
+        ShiftEquations equations;
+        /** consecutive updates with an agreeing pair along it */
+        std::size_t updates = 0;
+        /** this update's verdict, worked out in weighFacingPairs() */
+        bool seen = false;
+        bool contradicted = false;
     };
     /** readings rejected by a residual gate this step, to look for a pose shift */
     std::vector<mcl::Observation> gated_;
@@ -256,13 +255,8 @@ class Filter {
     std::vector<FacingPair> pairs_;
     /** consecutive steps with evidence the estimate is off (see recoverySteps) */
     std::size_t longGatedSteps_ = 0;
-    /**
-     * The window's confirmed pairs: each along a direction where pairs from
-     * two different steps agreed. Only these move the estimate
-     */
-    ShiftEquations window_;
-    /** pairs along directions the window hasn't measured yet, waiting for a later step to agree */
-    std::vector<FacingPair> pending_;
+    /** the window's directions; only one seen on every update of the window moves the estimate */
+    std::vector<DirectionTrack> tracks_;
 
     /** how a reading compares with the map at the current state */
     struct Screening {
@@ -285,12 +279,13 @@ class Filter {
     /** Fill `pairs` with every long and short gated reading on facing walls that agree on a shift. */
     static void findFacingPairs(const std::vector<GatedReading> &gated, std::vector<FacingPair> &pairs);
     /**
-     * Judge this step's pairs against the window and pending_, then move what
-     * agreed into the window and keep the rest pending. False if the window
-     * had to restart, or if nothing this step is evidence of a shift
+     * Add this step's pairs to the direction tracks: a pair that agrees with
+     * its direction's track extends it, one that disagrees restarts it, and a
+     * direction seen for the first time starts one. A track not seen this
+     * step ends. False if no pair this step is evidence of a shift
      */
     bool weighFacingPairs();
-    /** forget the window and the pending pairs */
+    /** forget the window and its direction tracks */
     void clearWindow();
     /** Run every gate on a reading at the current state and covariance. */
     Screening screen(const mcl::Observation &observation) const;
