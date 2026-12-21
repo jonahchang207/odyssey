@@ -242,6 +242,7 @@ Filter::Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorMode
     gated_.reserve(sensors_.size());
     gatedReadings_.reserve(sensors_.size());
     pairs_.reserve(sensors_.size() * sensors_.size());
+    pending_.reserve(sensors_.size() * sensors_.size());
     wallRuns_.reserve(field_.segments.size());
     for (std::size_t index = 0; index < field_.segments.size(); ++index)
         wallRuns_.push_back(wallRun(field_, index));
@@ -261,9 +262,13 @@ void Filter::initialize(const Pose &mean) {
     resetCovariance();
     velocity_ = {};
     results_.clear();
+    clearWindow();
+}
+
+void Filter::clearWindow() {
     longGatedSteps_ = 0;
-    shiftSteps_ = 0;
     window_ = {};
+    pending_.clear();
 }
 
 void Filter::predict(const mcl::OdometryDelta &delta, float dtSeconds) {
@@ -489,6 +494,90 @@ bool Filter::ShiftEquations::determines(double directionX, double directionY) co
     return std::fabs(directionX * std::cos(angle) + directionY * std::sin(angle)) >= kFacingCosine;
 }
 
+bool Filter::weighFacingPairs() {
+    using Verdict = FacingPair::Verdict;
+    if (pairs_.empty())
+        return false;
+    // within 20 degrees of the same axis, either way round
+    const auto alongside = [](const FacingPair &a, const FacingPair &b) {
+        return std::fabs(a.directionX * b.directionX + a.directionY * b.directionY) >= kFacingCosine;
+    };
+
+    // The shift has to be one steady error: a pair that puts it further along
+    // a direction the window has measured than the window does, by more than
+    // noise explains (a partner robot driving about), restarts the window.
+    // This step's pairs then start the new one, pending
+    double windowX = 0;
+    double windowY = 0;
+    const bool measured = window_.solve(windowX, windowY);
+    for (FacingPair &pair : pairs_) {
+        pair.verdict = Verdict::NEW;
+        if (!measured || !window_.determines(pair.directionX, pair.directionY))
+            continue;
+        if (std::fabs(pair.directionX * windowX + pair.directionY * windowY - pair.distance) >
+            pair.tolerance) {
+            clearWindow();
+            for (FacingPair &restart : pairs_) {
+                restart.verdict = Verdict::NEW;
+                if (pending_.size() < pending_.capacity())
+                    pending_.push_back(restart);
+            }
+            return true;
+        }
+        pair.verdict = Verdict::STEADY;
+    }
+
+    // A pair along a direction the window hasn't measured is only evidence
+    // once a pair along it from another step agrees: a robot crossing one beam
+    // for a step, beside a sensor reading long, must not get into the jump
+    for (FacingPair &earlier : pending_)
+        earlier.verdict = Verdict::NEW;
+    for (FacingPair &pair : pairs_) {
+        if (pair.verdict == Verdict::STEADY)
+            continue;
+        ShiftEquations before;
+        for (const FacingPair &earlier : pending_)
+            if (alongside(pair, earlier))
+                before.add(earlier);
+        double beforeX = 0;
+        double beforeY = 0;
+        if (!before.solve(beforeX, beforeY))
+            continue; // nothing along it yet: stays NEW
+        const bool agrees = std::fabs(pair.directionX * beforeX + pair.directionY * beforeY -
+                                      pair.distance) <= pair.tolerance;
+        pair.verdict = agrees ? Verdict::CONFIRMS : Verdict::CONTRADICTS;
+        for (FacingPair &earlier : pending_)
+            if (alongside(pair, earlier) && earlier.verdict != Verdict::CONTRADICTS)
+                earlier.verdict = pair.verdict;
+    }
+    // an agreement that another of this step's pairs along the same direction
+    // contradicted confirms nothing
+    for (FacingPair &pair : pairs_)
+        if (pair.verdict == Verdict::CONFIRMS)
+            for (const FacingPair &earlier : pending_)
+                if (alongside(pair, earlier) && earlier.verdict == Verdict::CONTRADICTS)
+                    pair.verdict = Verdict::CONTRADICTS;
+
+    // what agreed joins the window; the rest, newest first in line, waits
+    bool evidence = false;
+    for (const FacingPair &earlier : pending_)
+        if (earlier.verdict == Verdict::CONFIRMS)
+            window_.add(earlier);
+    pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
+                                  [](const FacingPair &earlier) {
+                                      return earlier.verdict != Verdict::NEW;
+                                  }),
+                   pending_.end());
+    for (const FacingPair &pair : pairs_) {
+        if (pair.verdict == Verdict::STEADY || pair.verdict == Verdict::CONFIRMS)
+            window_.add(pair);
+        else if (pending_.size() < pending_.capacity())
+            pending_.push_back(pair);
+        evidence = evidence || pair.verdict != Verdict::CONTRADICTS;
+    }
+    return evidence;
+}
+
 StepStatus Filter::step(const mcl::OdometryDelta &delta,
                         const std::vector<mcl::Observation> &observations, float dtSeconds) {
     StepStatus status;
@@ -532,62 +621,37 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // as a person standing just outside the field, counts for nothing.
     relinearizeGated(status);
     findFacingPairs(gatedReadings_, pairs_);
-    const bool shifted = !pairs_.empty();
-    // The shift has to be one steady error: if a pair puts it further along
-    // its direction than the window so far does, by more than noise explains
-    // (a partner robot driving about), start counting again. Only directions
-    // the window has already measured are compared, so a pair on the other
-    // axis coming or going (a reading near its gate, a sensor leaving its
-    // range) doesn't restart it
-    if (shifted && shiftSteps_ > 0) {
-        double windowX = 0;
-        double windowY = 0;
-        bool steady = window_.solve(windowX, windowY);
-        for (const FacingPair &pair : pairs_)
-            steady = steady && (!window_.determines(pair.directionX, pair.directionY) ||
-                                std::fabs(pair.directionX * windowX + pair.directionY * windowY -
-                                          pair.distance) <= pair.tolerance);
-        if (!steady) {
-            longGatedSteps_ = 0;
-            shiftSteps_ = 0;
-            window_ = {};
-        }
-    }
+    const bool shifted = weighFacingPairs();
     bool gatedLong = false;
     for (const mcl::ObservationResult &result : results_)
         gatedLong = gatedLong || (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE &&
                                   result.residual > 0 &&
                                   result.residual <= config_.maximumResidual);
-    if (shifted) {
-        shiftSteps_++;
-        for (const FacingPair &pair : pairs_)
-            window_.add(pair);
-    }
-    if (shifted || (gatedLong && status.fusedCount == 0)) {
+    if (shifted || (gatedLong && status.fusedCount == 0))
         longGatedSteps_++;
-    } else {
-        longGatedSteps_ = 0;
-        shiftSteps_ = 0;
-        window_ = {};
-    }
+    else
+        clearWindow();
     if (config_.recoverySteps > 0 && longGatedSteps_ >= config_.recoverySteps) {
-        // the least-squares shift over every pair in the window, which the
+        // the least-squares shift over the window's confirmed pairs, which the
         // stability check kept steady; also when the window ends on a step
-        // that only counted a long reading
+        // that only counted a long reading. A pending pair, seen in one step
+        // only, never moves the estimate, unless a one-step window was asked
+        // for: then there is no second step to wait for
+        if (config_.recoverySteps < 2)
+            for (const FacingPair &pair : pending_)
+                window_.add(pair);
         double shiftX = 0;
         double shiftY = 0;
-        if (shiftSteps_ > 0 && window_.solve(shiftX, shiftY)) {
+        if (window_.solve(shiftX, shiftY)) {
             state_.x += static_cast<float>(shiftX);
             state_.y += static_cast<float>(shiftY);
         }
-        shiftSteps_ = 0;
-        window_ = {};
+        clearWindow();
         covariance_[0][0] += square(config_.initialSigmaX);
         covariance_[1][1] += square(config_.initialSigmaY);
         if (config_.correctHeading)
             covariance_[2][2] += square(initialSigmaThetaRadians_);
         stabilize(covariance_);
-        longGatedSteps_ = 0;
         status.reacquiring = true;
     }
 

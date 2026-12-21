@@ -818,6 +818,54 @@ void testSteadyShiftWindow() {
     }
     check(jumped, "a window ending on a step without a pair re-acquires");
 
+    // the back sensor reads 11 in long throughout (it sees over a low
+    // element) while the robot recovers from a 14 in shove along x. On one
+    // update a robot crossing the front beam makes that reading 11 in short:
+    // a y pair seen once must not get into the jump
+    for (const int crossing : {1, 3, 4}) {
+        const auto withLowElement = [&](const Pose &pose) {
+            std::vector<Observation> readings = readingsAt(pose, sensors);
+            readings[2].range += 11;
+            return readings;
+        };
+        ekf::Filter crossed(ekf::Config{}, kField, sensors);
+        crossed.initialize(start);
+        for (int i = 0; i < 40; i++)
+            crossed.step({}, withLowElement(start), 0.05f);
+        const Pose shoved(crossed.pose().x + 14, crossed.pose().y, kPi / 2);
+        for (int i = 1; i <= 60; i++) {
+            std::vector<Observation> readings = withLowElement(shoved);
+            if (i == crossing)
+                readings[0].range -= 11;
+            crossed.step({}, readings, 0.05f);
+        }
+        near(crossed.pose().x, shoved.x, 1.0,
+             "the x shift recovers past a one-update crossing on update " + std::to_string(crossing));
+        near(crossed.pose().y, shoved.y, 1.0,
+             "a one-update crossing on update " + std::to_string(crossing) + " doesn't move y");
+    }
+
+    // no collision: the side sensors drop out, the back reads 11 in long over
+    // a low element, and a robot approaching the front matches it for one
+    // update before stopping 30 in short. The updates after count only as
+    // long readings with nothing fused, so the window ends on them, and one
+    // update's pair must not move the estimate
+    const auto approaching = [&](float frontShort) {
+        std::vector<Observation> readings = readingsAt(start, sensors);
+        readings[2].range += 11;
+        readings[0].range -= frontShort;
+        readings[1].range = 0;
+        readings[3].range = 0;
+        return readings;
+    };
+    ekf::Filter alone = settledAt(ekf::Config{}, sensors, start);
+    bool widened = false;
+    for (int i = 1; i <= static_cast<int>(ekf::Config{}.recoverySteps); i++)
+        widened = alone.step({}, approaching(i == 1 ? 11 : 30), 0.05f).reacquiring || widened;
+    check(widened, "long readings with nothing fused still widen the uncertainty");
+    near(std::hypot(alone.pose().x - start.x, alone.pose().y - start.y), 0, 0.5,
+         "a pair seen on one update doesn't move the estimate at the end of the window");
+
     // steps with gated readings and facing pairs reuse the filter's storage:
     // nothing is allocated on the brain's heap every update
     ekf::Filter steady = settledAt(ekf::Config{}, sensors, start);

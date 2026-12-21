@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 #include "odyssey/mcl.hpp"
@@ -73,10 +74,13 @@ struct Config {
      * The two must agree within 2 sigma of their combined range noise, and
      * the shift must stay steady over the whole window: if a pair moves it
      * by more than noise explains along a direction the window has already
-     * measured (a partner robot driving about), counting starts again. It
-     * then moves the estimate by the least-squares shift over every pair in
-     * the window, even when the last update only counted a long reading, and
-     * widens its uncertainty by the initial sigmas. Obstacles only ever shorten readings, so a facing long
+     * measured (a partner robot driving about), counting starts again. A
+     * direction only counts once pairs along it on two different updates
+     * agree, so a robot crossing a beam for one update never gets into the
+     * jump (with recoverySteps = 1 there is no second update to wait for).
+     * The filter then moves the estimate by the least-squares shift over the
+     * window's agreed pairs, even when the last update only counted a long
+     * reading, and widens its uncertainty by the initial sigmas. Obstacles only ever shorten readings, so a facing long
      * and short pair that agree on the shift mean the estimate itself is off,
      * e.g. after a collision. This relies on the map holding only surfaces
      * the sensors see at their mounting height: a low element they can see
@@ -216,6 +220,18 @@ class Filter {
         double distance;
         /** how far another step's distance along this direction may differ by noise alone */
         double tolerance;
+        /** what this step made of the pair, worked out in step() */
+        enum class Verdict : std::uint8_t {
+            /** nothing to compare it with yet (or, in pending_, not compared this step) */
+            NEW,
+            /** agrees with the window */
+            STEADY,
+            /** agrees with a pending pair from an earlier step (or, in pending_, was agreed with) */
+            CONFIRMS,
+            /** disagrees with a pending pair (or, in pending_, was disagreed with) */
+            CONTRADICTS
+        };
+        Verdict verdict = Verdict::NEW;
     };
     /** facing-pair equations summed as least-squares normal equations */
     struct ShiftEquations {
@@ -240,9 +256,13 @@ class Filter {
     std::vector<FacingPair> pairs_;
     /** consecutive steps with evidence the estimate is off (see recoverySteps) */
     std::size_t longGatedSteps_ = 0;
-    /** steps in the current window that found a facing pair, and every pair they found */
-    std::size_t shiftSteps_ = 0;
+    /**
+     * The window's confirmed pairs: each along a direction where pairs from
+     * two different steps agreed. Only these move the estimate
+     */
     ShiftEquations window_;
+    /** pairs along directions the window hasn't measured yet, waiting for a later step to agree */
+    std::vector<FacingPair> pending_;
 
     /** how a reading compares with the map at the current state */
     struct Screening {
@@ -264,6 +284,14 @@ class Filter {
     void predict(const mcl::OdometryDelta &delta, float dtSeconds);
     /** Fill `pairs` with every long and short gated reading on facing walls that agree on a shift. */
     static void findFacingPairs(const std::vector<GatedReading> &gated, std::vector<FacingPair> &pairs);
+    /**
+     * Judge this step's pairs against the window and pending_, then move what
+     * agreed into the window and keep the rest pending. False if the window
+     * had to restart, or if nothing this step is evidence of a shift
+     */
+    bool weighFacingPairs();
+    /** forget the window and the pending pairs */
+    void clearWindow();
     /** Run every gate on a reading at the current state and covariance. */
     Screening screen(const mcl::Observation &observation) const;
     /**
