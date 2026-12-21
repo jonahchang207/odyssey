@@ -419,6 +419,13 @@ bool configureLocalization(const LocalizationConfig &config) {
     sensorBuffer.resize(config.distanceSensors.size());
     activePeriodMs.store(std::max<std::uint32_t>(config.updatePeriodMs, 10));
     activeMode.store(config.mode);
+    // a stopped service's status for the new configuration: the one stop left
+    // behind still describes the old one (estimator, particle count)
+    LocalizationStatus idle = idleStatus(getOdometryState().pose);
+    idle.correctionRejection = CorrectionRejection::DISABLED;
+    statusMutex.take(TIMEOUT_MAX);
+    latestStatus = std::move(idle);
+    statusMutex.give();
     configured.store(true);
     serviceMutex.give();
     return true;
