@@ -85,7 +85,7 @@ faces (`FRONT`, `RIGHT`, `BACK`, `LEFT`, numbered if two face the same way):
 | --- | --- |
 | `OK` | the filter used the reading |
 | `GATED`, `ANGLE`, `CORNER`, ... | the filter rejected it, and why (see the [rejection reasons](../explanation/kalman-filter.md#gating)) |
-| *(range only)* | a reading the filter hasn't judged: localization is off or `telemetryEnabled` is false |
+| *(range only)* | a reading the filter hasn't judged: localization is off, `telemetryEnabled` is false, or the sensor is disabled (`model.enabled = false`) |
 | `--` *(no range)* | localization isn't running (never started, or stopped), so the dashboard doesn't read the sensors |
 | `NO OBJECT` | nothing within the sensor's range |
 | `OFFLINE` | the sensor can't be read; check its cable and port |

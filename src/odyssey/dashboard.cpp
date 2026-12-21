@@ -269,13 +269,20 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
                         status.mode != LocalizationMode::DISABLED;
     // With telemetry the status holds the exact raw reading the filter judged
     // for each sensor; show that beside its verdict. Only rows without one
-    // (telemetry off) need a live reading, taken through the localization
+    // (telemetry off, or a sensor disabled in its model, which the service
+    // never reads) need a live reading, taken through the localization
     // service: it only touches the sensors while it runs, so the devices may
     // be gone once it has been stopped.
     const std::size_t judgedCount =
         judged ? std::min(status.sensors.size(), config.distanceSensors.size()) : 0;
+    const auto filterRead = [&](std::size_t i) {
+        return i < judgedCount && status.sensors[i].rejection != mcl::ObservationRejection::DISABLED;
+    };
+    bool needLive = false;
+    for (std::size_t i = 0; i < config.distanceSensors.size(); i++)
+        if (!filterRead(i)) needLive = true;
     std::vector<DistanceReading> readings;
-    if (judgedCount < config.distanceSensors.size()) {
+    if (needLive) {
         std::uint32_t readingsGeneration = 0;
         readLocalizationDistances(readings, readingsGeneration);
         // readings from another configuration would be labeled with the wrong sensors
@@ -293,7 +300,7 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
         }
 
         dashboard::SensorEvidence evidence;
-        if (i < judgedCount) {
+        if (filterRead(i)) {
             evidence.judged = toSample(interpretDistance(status.sensors[i].rawRangeMm));
             evidence.accepted = status.sensors[i].rejection == mcl::ObservationRejection::NONE;
             evidence.verdict = rejectionLabel(status.sensors[i].rejection);
