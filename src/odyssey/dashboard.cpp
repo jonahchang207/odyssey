@@ -240,18 +240,36 @@ const char* rejectionLabel(mcl::ObservationRejection rejection) {
     return "?";
 }
 
+dashboard::SensorSample toSample(const DistanceReading& reading) {
+    dashboard::SensorSample sample;
+    switch (reading.state) {
+        case DistanceReading::State::Offline: sample.kind = dashboard::SensorSample::Kind::Offline; break;
+        case DistanceReading::State::NoObject: sample.kind = dashboard::SensorSample::Kind::NoObject; break;
+        case DistanceReading::State::Valid:
+            sample.kind = dashboard::SensorSample::Kind::Distance;
+            sample.inches = reading.inches;
+            break;
+    }
+    return sample;
+}
+
 void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
                 const LocalizationStatus& status, const Pose& pose) {
     // label by direction, numbering duplicates ("FRONT 1", "FRONT 2")
     std::vector<std::string> labels;
     for (const DistanceSensorConfig& sensor : config.distanceSensors)
         labels.push_back(dashboard::directionLabel(sensor.model.yaw));
-    // read through the localization service: it only touches the sensors while
-    // it runs, so the devices may be gone once it has been stopped
-    std::vector<DistanceReading> readings;
-    const bool live = readLocalizationDistances(readings);
     const bool judged = status.state != LocalizationState::UNINITIALIZED &&
                         status.mode != LocalizationMode::DISABLED;
+    // With telemetry the status holds the exact raw reading the filter judged
+    // for each sensor; show that beside its verdict. Only rows without one
+    // (telemetry off) need a live reading, taken through the localization
+    // service: it only touches the sensors while it runs, so the devices may
+    // be gone once it has been stopped.
+    const std::size_t judgedCount =
+        judged ? std::min(status.sensors.size(), config.distanceSensors.size()) : 0;
+    std::vector<DistanceReading> readings;
+    if (judgedCount < config.distanceSensors.size()) readLocalizationDistances(readings);
 
     for (std::size_t i = 0; i < config.distanceSensors.size(); i++) {
         const DistanceSensorConfig& sensor = config.distanceSensors[i];
@@ -263,22 +281,19 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
             readout.label += " " + std::to_string(ordinal);
         }
 
-        if (!live || i >= readings.size()) {
-            readout.health = dashboard::SensorHealth::Idle; // not read, so nothing to report
-        } else if (readings[i].state == DistanceReading::State::Offline) {
-            readout.health = dashboard::SensorHealth::Offline;
-        } else if (readings[i].state == DistanceReading::State::NoObject) {
-            readout.health = dashboard::SensorHealth::NoObject;
-        } else {
-            readout.rangeInches = readings[i].inches;
-            readout.health = dashboard::SensorHealth::Raw;
-            if (judged && i < status.sensors.size()) {
-                const mcl::ObservationRejection rejection = status.sensors[i].rejection;
-                readout.health = rejection == mcl::ObservationRejection::NONE
-                                     ? dashboard::SensorHealth::Accepted
-                                     : dashboard::SensorHealth::Rejected;
-                readout.verdict = rejectionLabel(rejection);
-            }
+        dashboard::SensorEvidence evidence;
+        if (i < judgedCount) {
+            evidence.judged = toSample(interpretDistance(status.sensors[i].rawRangeMm));
+            evidence.accepted = status.sensors[i].rejection == mcl::ObservationRejection::NONE;
+            evidence.verdict = rejectionLabel(status.sensors[i].rejection);
+        } else if (i < readings.size()) {
+            evidence.live = toSample(readings[i]);
+        }
+        dashboard::chooseSensorReading(readout, evidence);
+
+        if (readout.health == dashboard::SensorHealth::Raw ||
+            readout.health == dashboard::SensorHealth::Accepted ||
+            readout.health == dashboard::SensorHealth::Rejected) {
             // the ray from the sensor's mount, in the field frame
             const float cosine = std::cos(pose.theta);
             const float sine = std::sin(pose.theta);

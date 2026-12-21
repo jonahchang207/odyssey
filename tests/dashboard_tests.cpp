@@ -262,6 +262,69 @@ void testIdleSensors() {
     check(countColor(buffer, 0xFF5252) == 0, "an idle sensor is not drawn as a warning");
 }
 
+void testSensorEvidence() {
+    const auto distance = [](float inches) {
+        SensorSample sample;
+        sample.kind = SensorSample::Kind::Distance;
+        sample.inches = inches;
+        return sample;
+    };
+    SensorSample offline;
+    SensorSample none;
+    none.kind = SensorSample::Kind::NoObject;
+
+    // the judged reading is shown beside its verdict, never a newer live one
+    SensorEvidence evidence;
+    evidence.judged = distance(12.0f);
+    evidence.verdict = "OK";
+    evidence.accepted = true;
+    evidence.live = distance(30.0f);
+    SensorReadout readout;
+    chooseSensorReading(readout, evidence);
+    check(readout.health == SensorHealth::Accepted && readout.rangeInches == 12.0f && readout.verdict == "OK",
+          "an accepted row shows the reading the filter judged, not the live one");
+
+    evidence.accepted = false;
+    evidence.verdict = "GATED";
+    readout = {};
+    chooseSensorReading(readout, evidence);
+    check(readout.health == SensorHealth::Rejected && readout.rangeInches == 12.0f && readout.verdict == "GATED",
+          "a rejected row shows the judged reading and the reason");
+
+    // a judged sensor that saw nothing or was unreadable has no verdict to show
+    evidence.judged = none;
+    evidence.live = distance(30.0f);
+    readout = {};
+    chooseSensorReading(readout, evidence);
+    check(readout.health == SensorHealth::NoObject && readout.verdict.empty(),
+          "a judged no-object reading wins over a live distance");
+    evidence.judged = offline;
+    readout = {};
+    chooseSensorReading(readout, evidence);
+    check(readout.health == SensorHealth::Offline, "a judged offline reading wins over a live distance");
+
+    // no telemetry: the live reading, unjudged
+    evidence = {};
+    evidence.live = distance(30.0f);
+    readout = {};
+    chooseSensorReading(readout, evidence);
+    check(readout.health == SensorHealth::Raw && readout.rangeInches == 30.0f && readout.verdict.empty(),
+          "without a judged reading a live one is shown raw, with no verdict");
+    evidence.live = none;
+    readout = {};
+    chooseSensorReading(readout, evidence);
+    check(readout.health == SensorHealth::NoObject, "a live no-object reading");
+    evidence.live = offline;
+    readout = {};
+    chooseSensorReading(readout, evidence);
+    check(readout.health == SensorHealth::Offline, "a live offline reading");
+
+    // nothing known: localization isn't running
+    readout = {};
+    chooseSensorReading(readout, SensorEvidence {});
+    check(readout.health == SensorHealth::Idle, "no reading at all is idle");
+}
+
 void testHitTargets() {
     const View view;
     check(view.hitTest(250, 200) == TouchTarget::Previous, "left auton button");
@@ -423,6 +486,7 @@ int main() {
     testCircleAndPolygon();
     testText();
     testIdleSensors();
+    testSensorEvidence();
     testHitTargets();
     testRobotHeading();
     testOffField();

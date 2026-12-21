@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,32 @@ struct SensorReadout {
         float endX = 0;
         float endY = 0;
 };
+
+/** one distance sensor reading, interpreted */
+struct SensorSample {
+        enum class Kind { Offline, NoObject, Distance };
+        Kind kind = Kind::Offline;
+        /** only meaningful for Distance */
+        float inches = 0;
+};
+
+/** What the dashboard knows about one sensor this frame. */
+struct SensorEvidence {
+        /** the exact reading the localization filter judged (telemetry), if any */
+        std::optional<SensorSample> judged;
+        /** the filter's verdict on the judged reading: accepted, and the short reason */
+        bool accepted = false;
+        std::string verdict;
+        /** a fresh reading taken for the dashboard, used only when nothing was judged */
+        std::optional<SensorSample> live;
+};
+
+/**
+ * Fill in a row's health, range and verdict. The judged reading is shown
+ * with its verdict, never a newer live one; a live reading is shown raw
+ * (no verdict); with neither the row is Idle.
+ */
+void chooseSensorReading(SensorReadout& readout, const SensorEvidence& evidence);
 
 /** Everything one frame shows. Poses are inches. */
 struct Snapshot {

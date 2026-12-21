@@ -381,6 +381,27 @@ void View::drawAutons(Framebuffer& buffer, const Snapshot& snapshot) const {
     centeredText(buffer, left, width, kAutonTop + 40, kFontSmall, kMuted, snapshot.autonDescription);
 }
 
+void chooseSensorReading(SensorReadout& readout, const SensorEvidence& evidence) {
+    const bool judged = evidence.judged.has_value();
+    const std::optional<SensorSample>& sample = judged ? evidence.judged : evidence.live;
+    if (!sample) {
+        readout.health = SensorHealth::Idle; // not read, so nothing to report
+        return;
+    }
+    switch (sample->kind) {
+        case SensorSample::Kind::Offline: readout.health = SensorHealth::Offline; break;
+        case SensorSample::Kind::NoObject: readout.health = SensorHealth::NoObject; break;
+        case SensorSample::Kind::Distance:
+            readout.rangeInches = sample->inches;
+            readout.health = SensorHealth::Raw;
+            if (judged) {
+                readout.health = evidence.accepted ? SensorHealth::Accepted : SensorHealth::Rejected;
+                readout.verdict = evidence.verdict;
+            }
+            break;
+    }
+}
+
 std::string directionLabel(float yaw) {
     // wrap to (-180, 180]
     float wrapped = std::fmod(yaw, 360.0f);
