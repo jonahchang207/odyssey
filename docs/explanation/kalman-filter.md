@@ -254,12 +254,16 @@ let unrelated readings pass at long range (3 sigma is 8.5 in with both walls
 40 in away), such as one sensor seeing over a low element while a partner
 robot blocks the other.
 
-The shift also has to be steady. The filter keeps the shifts of the steps in
-the window; if a step's shift differs from their mean by more than noise
-explains (2 sigma of the difference of two such shifts), the window starts
-over, so a partner robot driving about never accumulates. When the window
-completes, the estimate jumps by the mean shift over the window rather than
-the last step's, which also averages out range noise. So an obstacle beside
+The shift also has to be steady. The filter keeps every pair seen in the
+window; if a pair puts the shift further along its direction than the window
+so far does, by more than noise explains (2 sigma of the difference of two
+such distances), the window starts over, so a partner robot driving about
+never accumulates. Only directions the window has already measured are
+compared, so a pair on the other axis that comes and goes (a reading near its
+gate, a sensor leaving its range) doesn't restart it. When the window
+completes, the estimate jumps by the least-squares shift over every pair in
+the window rather than the last step's, which also averages out range noise,
+even if the last step only counted a long reading. So an obstacle beside
 one sensor, or two unrelated readings on different axes, or a moving robot,
 never moves the estimate, however long it lasts.
 

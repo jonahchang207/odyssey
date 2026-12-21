@@ -71,11 +71,12 @@ struct Config {
      * gated with one reading longer and one shorter than expected, both
      * implying the same shift of the robot, before the filter re-acquires.
      * The two must agree within 2 sigma of their combined range noise, and
-     * the shift must stay steady over the whole window: if it moves by more
-     * than noise explains (a partner robot driving about), counting starts
-     * again. It then moves the estimate by the mean shift over the window
-     * (least squares over every such pair) and widens its uncertainty by the
-     * initial sigmas. Obstacles only ever shorten readings, so a facing long
+     * the shift must stay steady over the whole window: if a pair moves it
+     * by more than noise explains along a direction the window has already
+     * measured (a partner robot driving about), counting starts again. It
+     * then moves the estimate by the least-squares shift over every pair in
+     * the window, even when the last update only counted a long reading, and
+     * widens its uncertainty by the initial sigmas. Obstacles only ever shorten readings, so a facing long
      * and short pair that agree on the shift mean the estimate itself is off,
      * e.g. after a collision. This relies on the map holding only surfaces
      * the sensors see at their mounting height: a low element they can see
@@ -205,14 +206,43 @@ class Filter {
         /** the reading's own noise, in inches of range */
         double sigma;
     };
+    /**
+     * A long and a short gated reading on facing walls: a shift d of the
+     * estimate that explains both satisfies direction . d = distance
+     */
+    struct FacingPair {
+        double directionX;
+        double directionY;
+        double distance;
+        /** how far another step's distance along this direction may differ by noise alone */
+        double tolerance;
+    };
+    /** facing-pair equations summed as least-squares normal equations */
+    struct ShiftEquations {
+        double xx = 0;
+        double xy = 0;
+        double yy = 0;
+        double bx = 0;
+        double by = 0;
+        void add(const FacingPair &pair);
+        /**
+         * The least-squares shift. When every pair points along one direction
+         * the shift is only known along it: the minimum-norm solution
+         */
+        bool solve(double &shiftX, double &shiftY) const;
+        /** whether the pairs so far pin down the shift along a unit direction */
+        bool determines(double directionX, double directionY) const;
+    };
     /** readings rejected by a residual gate this step, to look for a pose shift */
     std::vector<mcl::Observation> gated_;
+    /** gated_ re-linearized at the final state, and the facing pairs among them; kept to reuse their storage */
+    std::vector<GatedReading> gatedReadings_;
+    std::vector<FacingPair> pairs_;
     /** consecutive steps with evidence the estimate is off (see recoverySteps) */
     std::size_t longGatedSteps_ = 0;
-    /** steps in the current window that found a facing pair, and the sum of their shifts */
+    /** steps in the current window that found a facing pair, and every pair they found */
     std::size_t shiftSteps_ = 0;
-    double shiftSumX_ = 0;
-    double shiftSumY_ = 0;
+    ShiftEquations window_;
 
     /** how a reading compares with the map at the current state */
     struct Screening {
@@ -232,21 +262,17 @@ class Filter {
     static double distanceToEnd(const WallRun &run, const mcl::Segment &segment, double fraction);
     void resetCovariance();
     void predict(const mcl::OdometryDelta &delta, float dtSeconds);
-    /**
-     * The shift of the estimate that explains the gated readings of facing
-     * sensors, or false if no long and short pair agree on one. `stability`
-     * is how far another step's shift may differ from this one by noise alone.
-     */
-    static bool facingShift(const std::vector<GatedReading> &gated, double &shiftX, double &shiftY,
-                            double &stability);
+    /** Fill `pairs` with every long and short gated reading on facing walls that agree on a shift. */
+    static void findFacingPairs(const std::vector<GatedReading> &gated, std::vector<FacingPair> &pairs);
     /** Run every gate on a reading at the current state and covariance. */
     Screening screen(const mcl::Observation &observation) const;
     /**
-     * Re-linearize the readings gated this step at the current state and keep
-     * that still meet a wall they can be compared with, so a shift is measured against the state it
-     * will be added to rather than the intermediate states they were gated at.
+     * Re-linearize the readings gated this step at the current state into
+     * gatedReadings_, keeping those that still meet a wall they can be
+     * compared with, so a shift is measured against the state it will be
+     * added to rather than the intermediate states they were gated at.
      */
-    std::vector<GatedReading> gatedReadings() const;
+    void relinearizeGated(StepStatus &status);
     bool fuse(const mcl::Observation &observation, mcl::ObservationResult &result,
               StepStatus &status);
 };

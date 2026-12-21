@@ -238,6 +238,10 @@ Filter::Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorMode
                                       kRadiansPerDegree),
       field_(std::move(field)), sensors_(std::move(sensors)) {
     results_.reserve(sensors_.size());
+    // sized for the worst case so a step never allocates
+    gated_.reserve(sensors_.size());
+    gatedReadings_.reserve(sensors_.size());
+    pairs_.reserve(sensors_.size() * sensors_.size());
     wallRuns_.reserve(field_.segments.size());
     for (std::size_t index = 0; index < field_.segments.size(); ++index)
         wallRuns_.push_back(wallRun(field_, index));
@@ -259,8 +263,7 @@ void Filter::initialize(const Pose &mean) {
     results_.clear();
     longGatedSteps_ = 0;
     shiftSteps_ = 0;
-    shiftSumX_ = 0;
-    shiftSumY_ = 0;
+    window_ = {};
 }
 
 void Filter::predict(const mcl::OdometryDelta &delta, float dtSeconds) {
@@ -403,37 +406,29 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
     return true;
 }
 
-std::vector<Filter::GatedReading> Filter::gatedReadings() const {
-    std::vector<GatedReading> readings;
+void Filter::relinearizeGated(StepStatus &status) {
+    gatedReadings_.clear();
     for (const mcl::Observation &observation : gated_) {
         const Screening screening = screen(observation);
+        status.raycastCount++;
         // a reading the fusions since have pulled inside the innovation gate
         // still counts: it was gated, and the shift is what explains it. Only
         // a reading that no longer meets a wall it can be compared with drops
         if (screening.rejection == mcl::ObservationRejection::RESIDUAL_GATE ||
             screening.rejection == mcl::ObservationRejection::NONE)
-            readings.push_back({screening.residual, screening.model.jacobian[0],
-                                screening.model.jacobian[1], screening.rangeSigma});
+            gatedReadings_.push_back({screening.residual, screening.model.jacobian[0],
+                                      screening.model.jacobian[1], screening.rangeSigma});
     }
-    return readings;
 }
 
-bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX, double &shiftY,
-                         double &stability) {
+void Filter::findFacingPairs(const std::vector<GatedReading> &gated, std::vector<FacingPair> &pairs) {
     // A shift d of the estimate changes a reading's expected range by g . d,
     // and the truth is where expected + g . d = measured, so g . d = residual.
     // A long reading A and a short reading B on facing walls are consistent
     // with one shift when their gradients are nearly opposite and both put the
     // shift the same distance along A's direction u. Each such pair gives the
-    // equation u . d = s, with s the mean of the two distances; the shift is
-    // the least-squares solution over every pair
-    double aXX = 0;
-    double aXY = 0;
-    double aYY = 0;
-    double bX = 0;
-    double bY = 0;
-    std::size_t pairs = 0;
-    stability = 0;
+    // equation u . d = s, with s the mean of the two distances
+    pairs.clear();
     for (const GatedReading &a : gated) {
         const double lengthA = std::hypot(a.gradientX, a.gradientY);
         if (a.residual <= 0 || lengthA <= 0)
@@ -451,35 +446,47 @@ bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX,
             const double pairSigma = std::hypot(a.sigma, b.sigma);
             if (std::fabs(distanceA - distanceB) > kShiftAgreementSigmas * pairSigma)
                 continue;
-            // each pair's shift has sigma pairSigma / 2, so two steps' shifts
-            // differ by more than this only about 5% of the time by noise alone
-            stability = std::max(stability, kShiftAgreementSigmas * kShiftDifferenceScale * pairSigma);
-            const double directionX = a.gradientX / lengthA;
-            const double directionY = a.gradientY / lengthA;
-            const double distance = 0.5 * (distanceA + distanceB);
-            aXX += directionX * directionX;
-            aXY += directionX * directionY;
-            aYY += directionY * directionY;
-            bX += distance * directionX;
-            bY += distance * directionY;
-            pairs++;
+            // each pair's distance has sigma pairSigma / 2, so two steps'
+            // distances differ by more than this only about 5% of the time by
+            // noise alone
+            pairs.push_back({a.gradientX / lengthA, a.gradientY / lengthA, 0.5 * (distanceA + distanceB),
+                             kShiftAgreementSigmas * kShiftDifferenceScale * pairSigma});
         }
     }
-    if (pairs == 0)
-        return false;
+}
 
-    // when every pair points along one axis the normal matrix is singular and
-    // the shift is only known along it: take the minimum-norm solution
-    const double trace = aXX + aYY;
-    const double determinant = aXX * aYY - aXY * aXY;
+void Filter::ShiftEquations::add(const FacingPair &pair) {
+    xx += pair.directionX * pair.directionX;
+    xy += pair.directionX * pair.directionY;
+    yy += pair.directionY * pair.directionY;
+    bx += pair.distance * pair.directionX;
+    by += pair.distance * pair.directionY;
+}
+
+bool Filter::ShiftEquations::solve(double &shiftX, double &shiftY) const {
+    const double trace = xx + yy;
+    if (trace <= 0)
+        return false;
+    const double determinant = xx * yy - xy * xy;
     if (determinant > kSingularFraction * trace * trace) {
-        shiftX = (aYY * bX - aXY * bY) / determinant;
-        shiftY = (aXX * bY - aXY * bX) / determinant;
+        shiftX = (yy * bx - xy * by) / determinant;
+        shiftY = (xx * by - xy * bx) / determinant;
     } else {
-        shiftX = bX / trace;
-        shiftY = bY / trace;
+        shiftX = bx / trace;
+        shiftY = by / trace;
     }
     return std::isfinite(shiftX) && std::isfinite(shiftY);
+}
+
+bool Filter::ShiftEquations::determines(double directionX, double directionY) const {
+    const double trace = xx + yy;
+    if (trace <= 0)
+        return false;
+    if (xx * yy - xy * xy > kSingularFraction * trace * trace)
+        return true;
+    // only the principal direction is known: a pair along it can be compared
+    const double angle = 0.5 * std::atan2(2 * xy, xx - yy);
+    return std::fabs(directionX * std::cos(angle) + directionY * std::sin(angle)) >= kFacingCosine;
 }
 
 StepStatus Filter::step(const mcl::OdometryDelta &delta,
@@ -509,13 +516,13 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // Re-acquire after the estimate ends up further from the truth than the
     // gates allow (a collision). Obstacles only shorten readings, so a pose
     // shift shows as a PAIR of gated readings on facing sensors, one long and
-    // one short, that imply the same shift (see facingShift). A step with such
+    // one short, that imply the same shift (see findFacingPairs). A step with such
     // a pair counts toward recoverySteps; when the count is reached the
     // estimate moves by the shift and the uncertainty is widened by the
     // initial sigmas so the walls pull it the rest of the way. The jump is not
     // limited by maximumResidual, which widening the covariance could never
     // loosen. The gated readings are re-linearized at the final state first
-    // (see gatedReadings), because readings fused later in the step move the
+    // (see relinearizeGated), because readings fused later in the step move the
     // state the shift is added to. Heading is never moved. Without a pair of facing sensors in
     // range, a shift beyond maximumResidual cannot be recovered here: call
     // setPose or resetLocalization.
@@ -523,19 +530,28 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // also counts, but only widens the uncertainty: there is nothing to
     // measure a shift with. A lone long reading while other walls agree, such
     // as a person standing just outside the field, counts for nothing.
-    double shiftX = 0;
-    double shiftY = 0;
-    double stability = 0;
-    const bool shifted = facingShift(gatedReadings(), shiftX, shiftY, stability);
-    // the shift has to be one steady error: if it moves away from the mean
-    // of the window so far (a partner robot driving about), start counting again
-    if (shifted && shiftSteps_ > 0 &&
-        std::hypot(shiftX - shiftSumX_ / shiftSteps_, shiftY - shiftSumY_ / shiftSteps_) >
-            stability) {
-        longGatedSteps_ = 0;
-        shiftSteps_ = 0;
-        shiftSumX_ = 0;
-        shiftSumY_ = 0;
+    relinearizeGated(status);
+    findFacingPairs(gatedReadings_, pairs_);
+    const bool shifted = !pairs_.empty();
+    // The shift has to be one steady error: if a pair puts it further along
+    // its direction than the window so far does, by more than noise explains
+    // (a partner robot driving about), start counting again. Only directions
+    // the window has already measured are compared, so a pair on the other
+    // axis coming or going (a reading near its gate, a sensor leaving its
+    // range) doesn't restart it
+    if (shifted && shiftSteps_ > 0) {
+        double windowX = 0;
+        double windowY = 0;
+        bool steady = window_.solve(windowX, windowY);
+        for (const FacingPair &pair : pairs_)
+            steady = steady && (!window_.determines(pair.directionX, pair.directionY) ||
+                                std::fabs(pair.directionX * windowX + pair.directionY * windowY -
+                                          pair.distance) <= pair.tolerance);
+        if (!steady) {
+            longGatedSteps_ = 0;
+            shiftSteps_ = 0;
+            window_ = {};
+        }
     }
     bool gatedLong = false;
     for (const mcl::ObservationResult &result : results_)
@@ -544,26 +560,28 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
                                   result.residual <= config_.maximumResidual);
     if (shifted) {
         shiftSteps_++;
-        shiftSumX_ += shiftX;
-        shiftSumY_ += shiftY;
+        for (const FacingPair &pair : pairs_)
+            window_.add(pair);
     }
     if (shifted || (gatedLong && status.fusedCount == 0)) {
         longGatedSteps_++;
     } else {
         longGatedSteps_ = 0;
         shiftSteps_ = 0;
-        shiftSumX_ = 0;
-        shiftSumY_ = 0;
+        window_ = {};
     }
     if (config_.recoverySteps > 0 && longGatedSteps_ >= config_.recoverySteps) {
-        if (shifted) {
-            // the mean over the window, which the stability check kept steady
-            state_.x += static_cast<float>(shiftSumX_ / shiftSteps_);
-            state_.y += static_cast<float>(shiftSumY_ / shiftSteps_);
+        // the least-squares shift over every pair in the window, which the
+        // stability check kept steady; also when the window ends on a step
+        // that only counted a long reading
+        double shiftX = 0;
+        double shiftY = 0;
+        if (shiftSteps_ > 0 && window_.solve(shiftX, shiftY)) {
+            state_.x += static_cast<float>(shiftX);
+            state_.y += static_cast<float>(shiftY);
         }
         shiftSteps_ = 0;
-        shiftSumX_ = 0;
-        shiftSumY_ = 0;
+        window_ = {};
         covariance_[0][0] += square(config_.initialSigmaX);
         covariance_[1][1] += square(config_.initialSigmaY);
         if (config_.correctHeading)

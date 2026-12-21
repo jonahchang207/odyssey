@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <random>
 #include <string>
 #include <type_traits>
@@ -9,6 +10,21 @@
 #include <vector>
 
 #include "odyssey/ekf.hpp"
+
+// counts heap allocations while set, to check that a step never allocates
+bool countAllocations = false;
+long allocationCount = 0;
+
+void *operator new(std::size_t size) {
+    if (countAllocations)
+        allocationCount++;
+    void *memory = std::malloc(size == 0 ? 1 : size);
+    if (memory == nullptr)
+        throw std::bad_alloc();
+    return memory;
+}
+void operator delete(void *memory) noexcept { std::free(memory); }
+void operator delete(void *memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -761,6 +777,61 @@ void testSteadyShiftWindow() {
     for (int i = 0; i < 60; i++)
         twice.step({}, readingsAt(second, sensors), 0.05f);
     near(twice.pose().x, second.x, 1.0, "second shift recovers from a clean window");
+
+    // x is 14 in off with both x readings gated every step; y is 10 in off and
+    // the front reading sits near its gate, gated one step and fused the next.
+    // The y pair coming and going must not restart the window on x
+    const Pose offset(-7, -5, kPi / 2);
+    ekf::Filter flapping = settledAt(ekf::Config{}, sensors, offset);
+    const Pose shifted(offset.x + 14, offset.y + 10, kPi / 2);
+    int xRecovered = 0;
+    for (int i = 1; i <= 60 && xRecovered == 0; i++) {
+        std::vector<Observation> readings = readingsAt(shifted, sensors);
+        if (i % 2 == 1)
+            readings[0].range += 2.5f;
+        flapping.step({}, readings, 0.05f);
+        if (std::fabs(flapping.pose().x - shifted.x) < 1)
+            xRecovered = i;
+    }
+    std::cout << "  x shift with a flapping y pair: recovered after " << xRecovered << " steps\n";
+    check(xRecovered > 0 && xRecovered <= static_cast<int>(ekf::Config{}.recoverySteps),
+          "a pair coming and going on one axis doesn't restart the window on the other (took " +
+              std::to_string(xRecovered) + ")");
+
+    // a window of steady pairs that ends on a step with no agreeing pair (both
+    // short readings 7 in further off) still jumps by the window's shift
+    const FieldModel box = FieldModel::rectangle(-40, 40, -40, 40);
+    const Pose origin(0, 0, kPi / 2);
+    const Pose collided(8, 8, kPi / 2);
+    ekf::Filter ending(ekf::Config{}, box, sensors);
+    ending.initialize(origin);
+    for (int i = 0; i < 40; i++)
+        ending.step({}, readingsAt(origin, sensors, nullptr, 0, box), 0.05f);
+    bool jumped = false;
+    for (int i = 1; i <= static_cast<int>(ekf::Config{}.recoverySteps); i++) {
+        std::vector<Observation> readings = readingsAt(collided, sensors, nullptr, 0, box);
+        if (i == static_cast<int>(ekf::Config{}.recoverySteps)) {
+            readings[0].range -= 7;
+            readings[1].range -= 7;
+        }
+        jumped = ending.step({}, readings, 0.05f).reacquiring;
+    }
+    check(jumped, "a window ending on a step without a pair re-acquires");
+
+    // steps with gated readings and facing pairs reuse the filter's storage:
+    // nothing is allocated on the brain's heap every update
+    ekf::Filter steady = settledAt(ekf::Config{}, sensors, start);
+    const std::vector<Observation> gatedReadings = readingsAt(truth, sensors);
+    steady.step({}, gatedReadings, 0.05f);
+    allocationCount = 0;
+    countAllocations = true;
+    for (int i = 0; i < 3; i++)
+        steady.step({}, gatedReadings, 0.05f);
+    countAllocations = false;
+    check(allocationCount == 0, "a step with gated readings allocates nothing (" +
+                                    std::to_string(allocationCount) + " allocations)");
+    near(std::hypot(ending.pose().x - collided.x, ending.pose().y - collided.y), 0, 0.5,
+         "a window ending on a step without a pair jumps by the window's shift");
 }
 
 void testFacingPairMustBeConsistent() {
