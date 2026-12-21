@@ -264,8 +264,12 @@ gate, a sensor leaving its range) doesn't restart it. When the window
 completes, the estimate jumps by the least-squares shift over every pair in
 the window rather than the last step's, which also averages out range noise,
 even if the last step only counted a long reading. So an obstacle beside
-one sensor, or two unrelated readings on different axes, or a moving robot,
-never moves the estimate, however long it lasts.
+one sensor, or two unrelated readings on different axes, never moves the
+estimate, however long it lasts, and neither does a robot moving quickly
+through a beam. The check only rejects a shift that changes faster than noise
+explains: a partner robot that stands still or creeps (about 20 in/s or
+slower at the default 50 ms update) in front of one sensor while the facing
+sensor reads long, say over a low element, can still trigger a false jump.
 
 !!! warning "Map only what the sensors see"
     The re-acquisition above assumes obstacles only ever shorten readings. Put
