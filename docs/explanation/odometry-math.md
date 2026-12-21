@@ -141,7 +141,10 @@ That's the whole algorithm — about 60 lines of real code.
   tops out at 1000 deg/s), which can only be a reset. The IMU samples on its
   own 10 ms clock, not in step with the odometry loop, so one tick can hold
   two samples' worth of rotation; the rate check therefore allows 20 ms more
-  than the tick's length, plus 1 degree. If a pair of wheels
+  than the tick's length, plus 1 degree. A jump smaller than that (about
+  30 degrees in one tick) is taken as real rotation, so don't tare or set
+  the IMU's rotation or heading yourself while odometry runs: change the
+  heading with `setPose`. If a pair of wheels
   supplied the heading while the IMU was out, that heading is subtracted from
   the recovered rotation, so nothing is counted twice. While the gap lasts the
   robot's translation is still integrated at the old heading, so a bridged
