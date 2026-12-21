@@ -13,12 +13,12 @@ int main() {
     config.randomSeed = 42;
     config.initialSigmaX = 2;
     config.initialSigmaY = 2;
-    config.initialSigmaTheta = 2.9f;
+    config.initialSigmaThetaDegrees = 2.9f;
 
     std::vector<odyssey::mcl::SensorModel> sensors(4);
-    sensors[1].yaw = -90;
-    sensors[2].yaw = 180;
-    sensors[3].yaw = 90;
+    sensors[1].yawDegrees = -90;
+    sensors[2].yawDegrees = 180;
+    sensors[3].yawDegrees = 90;
     odyssey::mcl::Filter filter(
         config, odyssey::mcl::FieldModel::rectangle(-70.2f, 70.2f, -70.2f, 70.2f), sensors);
     filter.initialize(odyssey::Pose(0, 0, 0));

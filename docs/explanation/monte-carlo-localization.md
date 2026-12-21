@@ -92,7 +92,7 @@ along `+Y` and positive rotation is clockwise. The filter converts them once
 and does its math in inches and standard math radians (`0` points along field
 `+X`, positive rotation counterclockwise), and its particles and estimate
 (`mcl::Particle`, `mcl::Estimate`) stay in those radians. A sensor mount uses
-`offsetX` positive to the robot's right, `offsetY` positive forward, and `yaw`
+`offsetX` positive to the robot's right, `offsetY` positive forward, and `yawDegrees`
 in compass degrees clockwise from forward: front `0`, right `90`, back `180`,
 left `-90`. The ray starts at the transformed sensor origin, not the robot
 center.
@@ -145,10 +145,10 @@ void initialize() {
     localization.field = odyssey::mcl::FieldModel::rectangle(
         -70.2, 70.2, -70.2, 70.2);
     localization.distanceSensors = {
-        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
-        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = 90}},
-        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = 180}},
-        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = -90}},
+        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yawDegrees = 0}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yawDegrees = 90}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yawDegrees = 180}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yawDegrees = -90}},
     };
     localization.telemetryEnabled = true;
 
@@ -223,7 +223,7 @@ g++ -std=c++17 -O2 -Iinclude \
 Input rows are `timestamp_ms, odom_x, odom_y, compass_heading_deg`, followed by
 `range_inches, confidence` for every configured sensor. Mount arguments are
 `right_offset:forward_offset:yaw_degrees[:minimum:maximum:minimum_confidence]`,
-where the yaw is in degrees clockwise from forward, as in `SensorModel::yaw`:
+where the yaw is in degrees clockwise from forward, as in `SensorModel::yawDegrees`:
 
 ```sh
 ./mcl_replay trace.csv -70.2 70.2 -70.2 70.2 \

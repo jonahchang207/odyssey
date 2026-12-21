@@ -264,7 +264,7 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
     // label by direction, numbering duplicates ("FRONT 1", "FRONT 2")
     std::vector<std::string> labels;
     for (const DistanceSensorConfig& sensor : config.distanceSensors)
-        labels.push_back(dashboard::directionLabel(sensor.model.yaw));
+        labels.push_back(dashboard::directionLabel(sensor.model.yawDegrees));
     const bool judged = status.state != LocalizationState::UNINITIALIZED &&
                         status.mode != LocalizationMode::DISABLED;
     // With telemetry the status holds the exact raw reading the filter judged

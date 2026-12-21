@@ -158,10 +158,10 @@ void initialize() {
     localization.estimator = odyssey::LocalizationEstimator::KALMAN;
     localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
     localization.distanceSensors = {
-        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
-        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = 90}},
-        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = 180}},
-        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = -90}},
+        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yawDegrees = 0}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yawDegrees = 90}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yawDegrees = 180}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yawDegrees = -90}},
     };
     localization.telemetryEnabled = true; // lets the dashboard show each reading's verdict
     if (odyssey::configureLocalization(localization)) odyssey::startLocalization();

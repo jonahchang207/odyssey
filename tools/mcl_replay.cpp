@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
         }
         odyssey::mcl::SensorModel sensor;
         if (!parseFloat(fields[0], sensor.offsetX) || !parseFloat(fields[1], sensor.offsetY) ||
-            !parseFloat(fields[2], sensor.yaw)) {
+            !parseFloat(fields[2], sensor.yawDegrees)) {
             usage(argv[0]);
             return EXIT_FAILURE;
         }

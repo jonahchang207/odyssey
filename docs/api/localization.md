@@ -19,23 +19,42 @@ so existing configurations keep their behavior.
     physical validation sequence consistently improves known-pose results.
 
 !!! warning "Changed in 0.3.0"
-    Every localization angle is now in degrees: sensor `yaw`, the sigmas,
+    Every localization angle is now in degrees: sensor `yawDegrees`, the sigmas,
     tolerances and gates in `mcl::Config`, `ekf::Config`, `mcl::MotionNoise`
     and `CorrectionConfig`, and the angles in `LocalizationStatus`. Sensor
-    `yaw` is compass degrees clockwise from the robot's forward direction, so
+    `yawDegrees` is compass degrees clockwise from the robot's forward direction, so
     the left and right signs flip compared with 0.2.x, which used radians
     counterclockwise. Update existing mounts:
 
     | 0.2.x (radians, counterclockwise) | 0.3.0 (degrees, clockwise) |
     | --- | --- |
-    | `.yaw = M_PI_2` (left) | `.yaw = -90` |
-    | `.yaw = -M_PI_2` (right) | `.yaw = 90` |
-    | `.yaw = M_PI` (back) | `.yaw = 180` |
-    | `.yaw = 0` (front) | `.yaw = 0` |
+    | `.yaw = M_PI_2` (left) | `.yawDegrees = -90` |
+    | `.yaw = -M_PI_2` (right) | `.yawDegrees = 90` |
+    | `.yaw = M_PI` (back) | `.yawDegrees = 180` |
+    | `.yaw = 0` (front) | `.yawDegrees = 0` |
 
-    Convert angle settings you changed from their defaults the same way
-    (multiply radians by 180 / π). `MotionNoise::translationFromRotation` is
-    now inches per degree and `rotationFromTranslation` is degrees per inch.
+    Every field holding degrees now ends in `Degrees`, so 0.2.x code fails to
+    compile instead of silently reading radians as degrees. Rename it and
+    convert any value you changed from its default (multiply radians by
+    57.2958; for `yaw`, negate it first, as in the table above):
+
+    | 0.2.x (radians) | 0.3.0 (degrees) |
+    | --- | --- |
+    | `SensorModel::yaw` | `yawDegrees` |
+    | `mcl::Config::initialSigmaTheta` | `initialSigmaThetaDegrees` |
+    | `mcl::Config::rougheningSigmaTheta` | `rougheningSigmaThetaDegrees` |
+    | `MotionNoise::translationFromRotation` (per radian) | `translationFromRotationDegrees` (per degree: divide by 57.2958) |
+    | `MotionNoise::rotationFromTranslation` (radians per inch) | `rotationFromTranslationDegrees` (degrees per inch) |
+    | `ekf::Config::initialSigmaTheta` | `initialSigmaThetaDegrees` |
+    | `ekf::Config::headingRandomWalk` | `headingRandomWalkDegrees` |
+    | `ekf::Config::maximumIncidenceAngle` | `maximumIncidenceAngleDegrees` |
+    | `CorrectionConfig::maximumSigmaTheta` | `maximumSigmaThetaDegrees` |
+    | `CorrectionConfig::maximumHeadingCorrection` | `maximumHeadingCorrectionDegrees` |
+    | `CorrectionConfig::stationaryRotationThreshold` | `stationaryRotationThresholdDegrees` |
+    | `CorrectionConfig::maximumHeadingStep` | `maximumHeadingStepDegrees` |
+    | `LocalizationConfig::maximumOdometryRotationDelta` | `maximumOdometryRotationDeltaDegrees` |
+    | `LocalizationStatus::sigmaTheta` | `sigmaThetaDegrees` |
+    | `LocalizationStatus::odometryToLocalizedHeading` | `odometryToLocalizedHeadingDegrees` |
 
 ## Lifecycle and pose selection
 
@@ -71,8 +90,8 @@ generation also protects direct free-function resets.
 
 `LocalizationStatus` reports angles in degrees: `odometryPose`,
 `localizedPose` and `outputPose` are inches and compass degrees (like
-`getPose(false)`), `sigmaTheta` is the heading's circular standard deviation,
-and `odometryToLocalizedHeading` is the localized heading minus the odometry
+`getPose(false)`), `sigmaThetaDegrees` is the heading's circular standard deviation,
+and `odometryToLocalizedHeadingDegrees` is the localized heading minus the odometry
 heading in compass degrees, so it is positive when the localized pose points
 clockwise of odometry.
 

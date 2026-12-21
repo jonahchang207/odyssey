@@ -67,7 +67,7 @@ std::vector<SensorReadout> sensorsAt(float x, float y, float heading,
         mcl::SensorModel model;
         model.offsetX = offsets[i % 4][0];
         model.offsetY = offsets[i % 4][1];
-        model.yaw = yaws[i % 4];
+        model.yawDegrees = yaws[i % 4];
         SensorReadout readout;
         readout.label = i < 4 ? labels[i] : "S" + std::to_string(i + 1);
         readout.health = health[i];

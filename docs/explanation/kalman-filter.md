@@ -45,10 +45,10 @@ void initialize() {
     localization.estimator = odyssey::LocalizationEstimator::KALMAN;
     localization.mode = odyssey::LocalizationMode::SHADOW; // CORRECTION once verified
     localization.distanceSensors = {
-        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yaw = 0}},
-        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yaw = 90}},
-        {&backDistance, {.offsetX = 0, .offsetY = -6, .yaw = 180}},
-        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yaw = -90}},
+        {&frontDistance, {.offsetX = 0, .offsetY = 6, .yawDegrees = 0}},
+        {&rightDistance, {.offsetX = 6, .offsetY = 0, .yawDegrees = 90}},
+        {&backDistance, {.offsetX = 0, .offsetY = -6, .yawDegrees = 180}},
+        {&leftDistance, {.offsetX = -6, .offsetY = 0, .yawDegrees = -90}},
     };
     if (odyssey::configureLocalization(localization))
         odyssey::startLocalization();
@@ -56,7 +56,7 @@ void initialize() {
 ```
 
 Each mount is measured from the tracking center: `offsetX` to the right,
-`offsetY` forward (inches), and `yaw` clockwise from straight ahead in compass
+`offsetY` forward (inches), and `yawDegrees` clockwise from straight ahead in compass
 degrees (front `0`, right `90`, back `180`, left `-90`). Measure them carefully; a mount that is off by half an inch puts
 the same error into every correction from that sensor.
 
@@ -157,8 +157,8 @@ accepted.
 ### Measurement model
 
 A sensor at robot-frame offset $(o_x, o_y)$ (right, forward) with math-frame
-yaw offset $\psi$ (counterclockwise radians, which is the configured `yaw`
-negated and converted: a sensor at `yaw = 90` has $\psi = -\pi/2$) has its ray origin $\mathbf{o}$ and unit direction $\mathbf{d}$:
+yaw offset $\psi$ (counterclockwise radians, which is the configured `yawDegrees`
+negated and converted: a sensor at `yawDegrees = 90` has $\psi = -\pi/2$) has its ray origin $\mathbf{o}$ and unit direction $\mathbf{d}$:
 
 $$\mathbf{o} = \begin{pmatrix} x + o_y\cos\theta + o_x\sin\theta \\ y + o_y\sin\theta - o_x\cos\theta \end{pmatrix},
 \qquad \mathbf{d} = \begin{pmatrix}\cos(\theta+\psi) \\ \sin(\theta+\psi)\end{pmatrix}$$
@@ -194,7 +194,7 @@ A reading is used only if every check passes, in this order:
 1. **Hardware checks** shared with MCL: valid sensor, finite range inside
    its limits, enough confidence beyond 200 mm.
 2. **The ray hits a wall within the sensor's range.**
-3. **Incidence:** the ray meets the wall within `maximumIncidenceAngle`
+3. **Incidence:** the ray meets the wall within `maximumIncidenceAngleDegrees`
    (45°) of perpendicular. Oblique returns are unreliable and very sensitive
    to heading.
 4. **Corners:** the hit is at least `cornerMargin` (3") from the end of the
@@ -229,7 +229,7 @@ Since nothing shrinks it in this mode, heading uncertainty grows with turning
 and time, as an IMU's real error does: past 7° after about 2.6 minutes
 of nonstop 3 rad/s turning. That growth correctly widens $S$ and the position
 covariance, but the heading itself never changes, so the angular-spread
-correction gate (`correction.maximumSigmaTheta`) applies only when
+correction gate (`correction.maximumSigmaThetaDegrees`) applies only when
 `correctHeading` is on. The position-spread gates still guard every
 correction.
 
@@ -306,13 +306,13 @@ the driving pose.
 | `initialSigmaX` / `Y` / `Theta` | 1.0 / 1.0 / 2 | in, in, degrees at `setPose` |
 | `motionNoise` | 0.02, 0.000873, 0.01, 0.0286 | per in, in per degree, per degree, degrees per in |
 | `positionRandomWalk` | 0.2 | in per √s, even when stopped |
-| `headingRandomWalk` | 0.115 | degrees per √s |
+| `headingRandomWalkDegrees` | 0.115 | degrees per √s |
 | `rangeSigmaMinimum` | 0.6 | in (V5: ±15 mm below 200 mm) |
 | `rangeSigmaFraction` | 0.05 | of range (V5: 5% above 200 mm) |
 | `rangeLatency` | 0.05 | s of sensor latency |
 | `innovationGate` | 6.63 | 99% chi-square, one degree of freedom |
 | `maximumResidual` | 12 | in |
-| `maximumIncidenceAngle` | 45 | degrees |
+| `maximumIncidenceAngleDegrees` | 45 | degrees |
 | `cornerMargin` | 3 | in |
 | `recoverySteps` | 5 | updates of a steady, consistent facing pair; 0 disables re-acquisition |
 | `correctHeading` | false | walls correct position only |

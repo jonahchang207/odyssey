@@ -68,18 +68,18 @@ struct CorrectionConfig {
      * angular spread limit, degrees. Not applied to a Kalman filter that
      * leaves heading to odometry (ekf::Config::correctHeading = false)
      */
-    float maximumSigmaTheta = 7.0f;
+    float maximumSigmaThetaDegrees = 7.0f;
     float maximumTranslationCorrection = 8.0f;
     /** degrees */
-    float maximumHeadingCorrection = 10.0f;
+    float maximumHeadingCorrectionDegrees = 10.0f;
     std::size_t stableUpdatesRequired = 3;
     bool requireStationary = true;
     float stationaryTranslationThreshold = 0.35f;
     /** degrees turned per update */
-    float stationaryRotationThreshold = 2.0f;
+    float stationaryRotationThresholdDegrees = 2.0f;
     float maximumTranslationStep = 0.5f;
     /** degrees per update */
-    float maximumHeadingStep = 1.0f;
+    float maximumHeadingStepDegrees = 1.0f;
     /**
      * Drop a correction this long (ms) after the last accepted update and
      * return to raw odometry. 0 (default) holds the last accepted correction
@@ -106,7 +106,7 @@ struct LocalizationConfig {
     /** Reinitialize instead of treating an impossible jump as robot motion. */
     float maximumOdometryDelta = 24.0f;
     /** degrees turned between updates */
-    float maximumOdometryRotationDelta = 90.0f;
+    float maximumOdometryRotationDeltaDegrees = 90.0f;
     CorrectionConfig correction;
     /** Retain per-sensor raw/predicted/residual data in the latest status. */
     bool telemetryEnabled = false;
@@ -134,11 +134,11 @@ struct LocalizationStatus {
     Pose outputPose;
     float odometryToLocalizedDistance = 0;
     /** localized minus odometry heading, compass degrees: positive when the localized pose is clockwise of odometry */
-    float odometryToLocalizedHeading = 0;
+    float odometryToLocalizedHeadingDegrees = 0;
     float varianceX = 0;
     float varianceY = 0;
     /** circular standard deviation of the heading, degrees */
-    float sigmaTheta = 0;
+    float sigmaThetaDegrees = 0;
     /** particle filter only; 0 for the Kalman filter */
     float effectiveSampleSize = 0;
     float measurementQuality = 0;

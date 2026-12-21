@@ -4,11 +4,47 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "odyssey/ekf.hpp"
 
 namespace {
+
+// Compile-time guard: every degree-valued field carries a Degrees suffix.
+template <class T, class = void>
+struct hasInitialSigma : std::false_type {};
+template <class T>
+struct hasInitialSigma<T, std::void_t<decltype(std::declval<T &>().initialSigmaTheta)>> : std::true_type {};
+template <class T, class = void>
+struct hasInitialSigmaDegrees : std::false_type {};
+template <class T>
+struct hasInitialSigmaDegrees<T, std::void_t<decltype(std::declval<T &>().initialSigmaThetaDegrees)>> : std::true_type {};
+template <class T, class = void>
+struct hasWalk : std::false_type {};
+template <class T>
+struct hasWalk<T, std::void_t<decltype(std::declval<T &>().headingRandomWalk)>> : std::true_type {};
+template <class T, class = void>
+struct hasWalkDegrees : std::false_type {};
+template <class T>
+struct hasWalkDegrees<T, std::void_t<decltype(std::declval<T &>().headingRandomWalkDegrees)>> : std::true_type {};
+template <class T, class = void>
+struct hasIncidence : std::false_type {};
+template <class T>
+struct hasIncidence<T, std::void_t<decltype(std::declval<T &>().maximumIncidenceAngle)>> : std::true_type {};
+template <class T, class = void>
+struct hasIncidenceDegrees : std::false_type {};
+template <class T>
+struct hasIncidenceDegrees<T, std::void_t<decltype(std::declval<T &>().maximumIncidenceAngleDegrees)>> : std::true_type {};
+static_assert(!hasInitialSigma<odyssey::ekf::Config>::value &&
+                  hasInitialSigmaDegrees<odyssey::ekf::Config>::value,
+              "ekf::Config::initialSigmaTheta is initialSigmaThetaDegrees");
+static_assert(!hasWalk<odyssey::ekf::Config>::value && hasWalkDegrees<odyssey::ekf::Config>::value,
+              "ekf::Config::headingRandomWalk is headingRandomWalkDegrees");
+static_assert(!hasIncidence<odyssey::ekf::Config>::value &&
+                  hasIncidenceDegrees<odyssey::ekf::Config>::value,
+              "ekf::Config::maximumIncidenceAngle is maximumIncidenceAngleDegrees");
 
 constexpr float kPi = 3.14159265358979323846f;
 int failures = 0;
@@ -37,16 +73,16 @@ std::vector<SensorModel> fourSensors() {
     std::vector<SensorModel> sensors(4);
     sensors[0].offsetX = 1.5f;
     sensors[0].offsetY = 6;
-    sensors[0].yaw = 0;
+    sensors[0].yawDegrees = 0;
     sensors[1].offsetX = 6;
     sensors[1].offsetY = -1;
-    sensors[1].yaw = 90;
+    sensors[1].yawDegrees = 90;
     sensors[2].offsetX = -2;
     sensors[2].offsetY = -6;
-    sensors[2].yaw = 180;
+    sensors[2].yawDegrees = 180;
     sensors[3].offsetX = -6;
     sensors[3].offsetY = 2;
-    sensors[3].yaw = -90;
+    sensors[3].yawDegrees = -90;
     return sensors;
 }
 
@@ -81,12 +117,12 @@ void testJacobian() {
     SensorModel frontRight;
     frontRight.offsetX = 3;
     frontRight.offsetY = 4;
-    frontRight.yaw = 35;
+    frontRight.yawDegrees = 35;
     sensors.push_back(frontRight);
     SensorModel backLeft;
     backLeft.offsetX = -4;
     backLeft.offsetY = -2;
-    backLeft.yaw = -140;
+    backLeft.yawDegrees = -140;
     sensors.push_back(backLeft);
     const Pose poses[] = {Pose(0, 0, 0.3f), Pose(20, -35, 1.9f), Pose(-40, 25, -2.6f),
                           Pose(55, 50, 0.8f), Pose(-10, -60, 4.0f)};
@@ -128,11 +164,11 @@ void testSensorYawConvention() {
     // facing compass 0 (+y) is math theta pi / 2
     const Pose facingForward(0, 0, kPi / 2);
     SensorModel sensor;
-    sensor.yaw = 90;
+    sensor.yawDegrees = 90;
     const ekf::RangeModel right = ekf::linearizeRange(facingForward, sensor, box);
     near(right.hit.range, 10, 1e-4, "yaw 90 hits the right (+x) wall");
     near(right.jacobian[0], -1, 1e-6, "moving right shortens a right sensor's range");
-    sensor.yaw = -90;
+    sensor.yawDegrees = -90;
     const ekf::RangeModel left = ekf::linearizeRange(facingForward, sensor, box);
     near(left.hit.range, 30, 1e-4, "yaw -90 hits the left (-x) wall");
     near(left.jacobian[0], 1, 1e-6, "moving right lengthens a left sensor's range");
@@ -141,15 +177,15 @@ void testSensorYawConvention() {
 void testConfigUnits() {
     // config() hands back the degrees the user passed
     ekf::Config config;
-    config.initialSigmaTheta = 5;
-    config.headingRandomWalk = 6;
-    config.maximumIncidenceAngle = 30;
+    config.initialSigmaThetaDegrees = 5;
+    config.headingRandomWalkDegrees = 6;
+    config.maximumIncidenceAngleDegrees = 30;
     config.motionNoise = {0.03f, 0.1f, 0.02f, 3};
     const ekf::Filter filter(config, kField, {});
-    check(filter.config().initialSigmaTheta == 5 && filter.config().headingRandomWalk == 6 &&
-              filter.config().maximumIncidenceAngle == 30 &&
-              filter.config().motionNoise.translationFromRotation == 0.1f &&
-              filter.config().motionNoise.rotationFromTranslation == 3,
+    check(filter.config().initialSigmaThetaDegrees == 5 && filter.config().headingRandomWalkDegrees == 6 &&
+              filter.config().maximumIncidenceAngleDegrees == 30 &&
+              filter.config().motionNoise.translationFromRotationDegrees == 0.1f &&
+              filter.config().motionNoise.rotationFromTranslationDegrees == 3,
           "config() returns the configured degrees unchanged");
     near(filter.covariance()[2][2], std::pow(5 * kPi / 180, 2), 1e-6,
          "initial heading sigma is in degrees");
@@ -157,8 +193,8 @@ void testConfigUnits() {
     // heading noise per inch translated and per second are degrees
     config.motionNoise = {0, 0, 0, 10};
     config.positionRandomWalk = 0;
-    config.initialSigmaTheta = 0;
-    config.headingRandomWalk = 0;
+    config.initialSigmaThetaDegrees = 0;
+    config.headingRandomWalkDegrees = 0;
     ekf::Filter driven(config, kField, {});
     driven.initialize(Pose(0, 0, 0));
     driven.step({5, 0, 0}, {}, 0.05f);
@@ -166,7 +202,7 @@ void testConfigUnits() {
          "heading noise per inch translated is in degrees");
 
     config.motionNoise = {0, 0, 0, 0};
-    config.headingRandomWalk = 6;
+    config.headingRandomWalkDegrees = 6;
     ekf::Filter walking(config, kField, {});
     walking.initialize(Pose(0, 0, 0));
     walking.step({}, {}, 4.0f);
@@ -174,7 +210,7 @@ void testConfigUnits() {
          "heading random walk is in degrees per sqrt(second)");
 
     // position noise per degree rotated is inches
-    config.headingRandomWalk = 0;
+    config.headingRandomWalkDegrees = 0;
     config.motionNoise = {0, 0.1f, 0, 0};
     ekf::Filter swung(config, kField, {});
     swung.initialize(Pose(0, 0, 0));
@@ -187,7 +223,7 @@ void testPrediction() {
     ekf::Config config;
     config.motionNoise = {0, 0, 0, 0};
     config.positionRandomWalk = 0;
-    config.headingRandomWalk = 0;
+    config.headingRandomWalkDegrees = 0;
     ekf::Filter filter(config, kField, {});
     const Pose before(-3, 5, 0.3f);
     const Pose after(4.5f, 9.25f, 1.45f);
@@ -202,9 +238,9 @@ void testPrediction() {
     ekf::Config swing;
     swing.motionNoise = {0, 0, 0, 0};
     swing.positionRandomWalk = 0;
-    swing.headingRandomWalk = 0;
+    swing.headingRandomWalkDegrees = 0;
     swing.initialSigmaX = swing.initialSigmaY = 0.1f;
-    swing.initialSigmaTheta = 0.05f * 180 / kPi; // 0.05 rad
+    swing.initialSigmaThetaDegrees = 0.05f * 180 / kPi; // 0.05 rad
     ekf::Filter swinging(swing, kField, {});
     swinging.initialize(Pose(0, 0, 0));
     swinging.step({48, 0, 0}, {}, 0.5f);
@@ -315,7 +351,7 @@ void testGates() {
 
     // 50 degrees off the right wall's normal, 31 in away
     SensorModel angled;
-    angled.yaw = -50; // 50 degrees counterclockwise, into the right wall
+    angled.yawDegrees = -50; // 50 degrees counterclockwise, into the right wall
     const Pose nearRightWall(50, 0, 0);
     ekf::Filter oblique(ekf::Config{}, kField, {angled});
     oblique.initialize(nearRightWall);
@@ -327,10 +363,10 @@ void testGates() {
     // the incidence limit is in degrees: 35 off the wall's normal fails a 30
     // degree limit and 25 passes it
     ekf::Config strict;
-    strict.maximumIncidenceAngle = 30;
+    strict.maximumIncidenceAngleDegrees = 30;
     for (const float incidence : {35.0f, 25.0f}) {
         SensorModel tilted;
-        tilted.yaw = -incidence; // counterclockwise toward the right wall
+        tilted.yawDegrees = -incidence; // counterclockwise toward the right wall
         const Pose aimed(50, 0, 0);
         ekf::Filter tiltedFilter(strict, kField, {tilted});
         tiltedFilter.initialize(aimed);
@@ -371,7 +407,7 @@ void testHeading() {
     const Pose wrongHeading(0, 55, kPi / 2 + 0.05f);
 
     ekf::Config fixedConfig;
-    fixedConfig.initialSigmaTheta = 0.08f * 180 / kPi; // 0.08 rad
+    fixedConfig.initialSigmaThetaDegrees = 0.08f * 180 / kPi; // 0.08 rad
     ekf::Filter fixed(fixedConfig, kField, pair);
     fixed.initialize(wrongHeading);
     for (int i = 0; i < 30; i++)
@@ -589,9 +625,9 @@ void testShiftIsRelativeToTheFusedState() {
     FieldModel field = kField;
     field.segments.push_back({-50, 30, 50, 70});
     std::vector<SensorModel> sensors(3);
-    sensors[0].yaw = 90;
-    sensors[1].yaw = -90;
-    sensors[2].yaw = 0;
+    sensors[0].yawDegrees = 90;
+    sensors[1].yawDegrees = -90;
+    sensors[2].yawDegrees = 0;
     ekf::Config config;
     config.recoverySteps = 1;
     config.initialSigmaX = 5;
@@ -793,7 +829,7 @@ FieldModel withBottomWall(const std::vector<Segment> &pieces) {
 /** why a sensor aimed down at the bottom wall from (x, 0) is or is not fused */
 ObservationRejection downwardRejection(const FieldModel &field, float x, float *distance) {
     SensorModel down;
-    down.yaw = 90;
+    down.yawDegrees = 90;
     const Pose pose(x, 0, 0);
     if (distance != nullptr)
         *distance = ekf::linearizeRange(pose, down, field).distanceToSegmentEnd;
@@ -829,7 +865,7 @@ void testFilterMatchesLinearizeRange() {
         SensorModel sensor;
         sensor.offsetX = 2;
         sensor.offsetY = -1;
-        sensor.yaw = yaw(random);
+        sensor.yawDegrees = yaw(random);
         sensor.maximumRange = 100;
         const Pose pose(position(random), position(random), heading(random));
         ekf::Filter filter(config, field, {sensor});
@@ -845,7 +881,7 @@ void testFilterMatchesLinearizeRange() {
             expected = ObservationRejection::NO_MAP_INTERSECTION;
         else if (model.hit.range > sensor.maximumRange)
             expected = ObservationRejection::EXPECTED_OUT_OF_RANGE;
-        else if (model.cosIncidence < std::cos(config.maximumIncidenceAngle * kPi / 180))
+        else if (model.cosIncidence < std::cos(config.maximumIncidenceAngleDegrees * kPi / 180))
             expected = ObservationRejection::OBLIQUE_INCIDENCE;
         else if (model.distanceToSegmentEnd < config.cornerMargin)
             expected = ObservationRejection::NEAR_CORNER;

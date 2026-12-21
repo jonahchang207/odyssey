@@ -229,12 +229,12 @@ double Filter::distanceToEnd(const WallRun &run, const mcl::Segment &segment, do
 }
 
 Filter::Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorModel> sensors)
-    : config_(config), initialSigmaThetaRadians_(config.initialSigmaTheta * kRadiansPerDegree),
-      headingRandomWalkRadians_(config.headingRandomWalk * kRadiansPerDegree),
-      maximumIncidenceAngleRadians_(config.maximumIncidenceAngle * kRadiansPerDegree),
-      translationFromRotationPerRadian_(config.motionNoise.translationFromRotation /
+    : config_(config), initialSigmaThetaRadians_(config.initialSigmaThetaDegrees * kRadiansPerDegree),
+      headingRandomWalkRadians_(config.headingRandomWalkDegrees * kRadiansPerDegree),
+      maximumIncidenceAngleRadians_(config.maximumIncidenceAngleDegrees * kRadiansPerDegree),
+      translationFromRotationPerRadian_(config.motionNoise.translationFromRotationDegrees /
                                         kRadiansPerDegree),
-      rotationFromTranslationRadians_(config.motionNoise.rotationFromTranslation *
+      rotationFromTranslationRadians_(config.motionNoise.rotationFromTranslationDegrees *
                                       kRadiansPerDegree),
       field_(std::move(field)), sensors_(std::move(sensors)) {
     results_.reserve(sensors_.size());

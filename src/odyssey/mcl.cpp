@@ -42,7 +42,7 @@ float wrapAngle(float angle) {
 
 float shortestAngleDifference(float target, float current) { return wrapAngle(target - current); }
 
-float sensorYawRadians(const SensorModel &sensor) { return -sensor.yaw * kRadiansPerDegree; }
+float sensorYawRadians(const SensorModel &sensor) { return -sensor.yawDegrees * kRadiansPerDegree; }
 
 OdometryDelta deltaBetween(const Pose &previous, const Pose &current) {
     // project the field displacement onto the starting forward (cos, sin) and
@@ -211,11 +211,11 @@ Estimate weightedEstimate(const std::vector<Particle> &particles) {
 }
 
 Filter::Filter(Config config, FieldModel field, std::vector<SensorModel> sensors)
-    : config_(config), initialSigmaThetaRadians_(config.initialSigmaTheta * kRadiansPerDegree),
-      rougheningSigmaThetaRadians_(config.rougheningSigmaTheta * kRadiansPerDegree),
-      translationFromRotationPerRadian_(config.motionNoise.translationFromRotation /
+    : config_(config), initialSigmaThetaRadians_(config.initialSigmaThetaDegrees * kRadiansPerDegree),
+      rougheningSigmaThetaRadians_(config.rougheningSigmaThetaDegrees * kRadiansPerDegree),
+      translationFromRotationPerRadian_(config.motionNoise.translationFromRotationDegrees /
                                         kRadiansPerDegree),
-      rotationFromTranslationRadians_(config.motionNoise.rotationFromTranslation *
+      rotationFromTranslationRadians_(config.motionNoise.rotationFromTranslationDegrees *
                                       kRadiansPerDegree),
       field_(std::move(field)), sensors_(std::move(sensors)),
       random_(config.randomSeed == 0 ? 1 : config.randomSeed) {

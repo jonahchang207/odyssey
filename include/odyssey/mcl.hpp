@@ -50,7 +50,7 @@ struct SensorModel {
      * sensor yaw in compass degrees, clockwise from robot forward: front 0,
      * right 90, back 180, left -90 (270 also works)
      */
-    float yaw = 0;
+    float yawDegrees = 0;
     float minimumRange = 0.8f;
     float maximumRange = 78.0f;
     /** confidence is ignored below confidenceMinimumRange */
@@ -96,11 +96,11 @@ struct MotionNoise {
     /** translation sigma per inch translated */
     float translationFromTranslation = 0.025f;
     /** translation sigma in inches per degree rotated */
-    float translationFromRotation = 0.00262f;
+    float translationFromRotationDegrees = 0.00262f;
     /** rotation sigma per degree rotated (dimensionless: degrees per degree) */
     float rotationFromRotation = 0.04f;
     /** rotation sigma in degrees per inch translated */
-    float rotationFromTranslation = 0.115f;
+    float rotationFromTranslationDegrees = 0.115f;
 };
 
 struct MeasurementModel {
@@ -118,13 +118,13 @@ struct Config {
     std::uint32_t randomSeed = 1;
     float initialSigmaX = 1.0f;
     float initialSigmaY = 1.0f;
-    float initialSigmaTheta = 2.0f;
+    float initialSigmaThetaDegrees = 2.0f;
     MotionNoise motionNoise;
     MeasurementModel measurement;
     float resampleEffectiveSampleSizeRatio = 0.5f;
     float rougheningSigmaX = 0.03f;
     float rougheningSigmaY = 0.03f;
-    float rougheningSigmaTheta = 0.057f;
+    float rougheningSigmaThetaDegrees = 0.057f;
 };
 
 enum class ObservationRejection {

@@ -27,7 +27,7 @@ using Covariance = std::array<std::array<double, 3>, 3>;
 struct Config {
     float initialSigmaX = 1.0f;
     float initialSigmaY = 1.0f;
-    float initialSigmaTheta = 2.0f;
+    float initialSigmaThetaDegrees = 2.0f;
     /**
      * Odometry error per update, scaled by how far the robot moved. Tighter
      * than the particle filter's defaults, which are widened to keep
@@ -37,7 +37,7 @@ struct Config {
     /** position uncertainty added per sqrt(second), even when stopped (bumps) */
     float positionRandomWalk = 0.2f;
     /** heading uncertainty added per sqrt(second), degrees (IMU drift) */
-    float headingRandomWalk = 0.115f;
+    float headingRandomWalkDegrees = 0.115f;
     /** range noise floor. V5 Distance Sensor: about +/-15 mm below 200 mm */
     float rangeSigmaMinimum = 0.6f;
     /** range noise as a fraction of the range. V5: about 5% above 200 mm */
@@ -56,7 +56,7 @@ struct Config {
     /** reject a reading this far from the expected range, whatever the uncertainty */
     float maximumResidual = 12.0f;
     /** reject rays that meet the wall more than this far from perpendicular, degrees */
-    float maximumIncidenceAngle = 45.0f;
+    float maximumIncidenceAngleDegrees = 45.0f;
     /**
      * reject rays landing within this distance of a corner, where a small
      * pose error changes which wall the ray hits. Collinear segments that
