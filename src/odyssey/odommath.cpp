@@ -46,19 +46,27 @@ Pose integrateArc(Pose pose, float forwardArc, float rightwardArc, float deltaTh
 }
 
 float MotorTravel::update(const std::vector<float>& distances) {
-    // a motor contributes only if it was readable last call and is now
+    // a motor contributes only if it was readable last call and is now. On
+    // the first call that reads any motor, every readable one counts from 0:
+    // the encoders were zeroed by reset() (or since power-on), so travel made
+    // before this call isn't lost. A motor that only reads later re-baselines,
+    // since the total already holds that travel through the others
     float deltaSum = 0;
     int deltaCount = 0;
     bool anyReadable = false;
     for (size_t i = 0; i < distances.size(); i++) {
         if (!std::isfinite(distances[i])) continue;
         anyReadable = true;
-        if (i < valid.size() && valid[i]) {
+        if (!started) {
+            deltaSum += distances[i];
+            deltaCount++;
+        } else if (i < valid.size() && valid[i]) {
             deltaSum += distances[i] - baselines[i];
             deltaCount++;
         }
     }
     if (deltaCount > 0) total += deltaSum / deltaCount;
+    if (anyReadable) started = true;
 
     // store the new baselines. Entries past the end are dropped, new ones
     // start unreadable until they report
@@ -77,6 +85,7 @@ void MotorTravel::reset() {
     total = 0;
     baselines.clear();
     valid.clear();
+    started = false;
 }
 
 ImuHeading::ImuHeading(std::uint32_t maximumGapMs, float maximumRateDegPerSec,

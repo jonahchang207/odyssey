@@ -48,8 +48,10 @@ float getOffset() const;      // the configured offset
 
 For a drive-motor wheel, `getDistanceTraveled()` averages each motor's change
 since the previous call, so a motor that drops out or reconnects with a
-restarted encoder can't make the distance jump. It returns NaN only if no
-motor could be used that call.
+restarted encoder can't make the distance jump. The first call after
+`reset()` counts from the tare however late it comes, so a wheel polled only
+now and then still reports all its travel. It returns NaN only if no motor
+could be used that call.
 
 ### `Omniwheel` constants
 

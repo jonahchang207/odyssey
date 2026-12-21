@@ -266,10 +266,10 @@ void testMotorTravelDropout() {
         if (tick >= 6) readings[1] = static_cast<float>(truth - 6 * 1.5); // restarted at tick 6
         const float result = travel.update(readings);
         if (tick == 0) {
-            near(result, 0, 1e-6, "first call baselines at zero");
+            near(result, truth, 1e-6, "first call counts from the tare");
             continue;
         }
-        near(result, truth - 1.5, 1e-4, "motor dropout does not move the total");
+        near(result, truth, 1e-4, "motor dropout does not move the total");
     }
 
     // the old behavior averaged absolute positions: losing one of three
@@ -336,8 +336,30 @@ void testMotorTravelResizeAndReset() {
     check(std::isnan(travel.update({})), "empty vector returns NaN");
 
     travel.reset();
-    near(travel.update({100, 100}), 0, 1e-6, "reset clears the total and baselines");
-    near(travel.update({101, 101}), 1, 1e-6, "travel counts from the reset");
+    near(travel.update({100, 100}), 100, 1e-6, "reset clears the total and counts from the tare");
+    near(travel.update({101, 101}), 101, 1e-6, "travel counts from the reset");
+}
+
+void testMotorTravelFirstCallAfterReset() {
+    // a wheel polled late after reset() still reports the travel since the
+    // tare, as the docs promise; the old code baselined the first call and
+    // reported 0 after 24 in of driving
+    odyssey::MotorTravel travel;
+    travel.reset();
+    near(travel.update({24, 24}), 24, 1e-6, "travel before the first poll counts");
+    near(travel.update({25, 25}), 25, 1e-6, "and it continues from there");
+
+    // a motor unreadable on that first call joins by re-baselining: its
+    // travel since the tare is already in the total through the others
+    travel.reset();
+    near(travel.update({10, kNaNf}), 10, 1e-6, "one motor readable at the first call");
+    near(travel.update({11, 11}), 11, 1e-6, "the other joins without adding its whole travel");
+    near(travel.update({12, 12}), 12, 1e-6, "then both count");
+
+    // nothing readable at all: the first call that reads still counts from 0
+    travel.reset();
+    check(std::isnan(travel.update({kNaNf, kNaNf})), "nothing readable is NaN");
+    near(travel.update({5, 5}), 5, 1e-6, "the first readable call counts from the tare");
 }
 
 /** feeds an ImuHeading a constant turn rate, optionally failing reads */
@@ -608,6 +630,7 @@ int main() {
     testMotorTravelUnitReversion();
     testMotorTravelResizeAndReset();
     testMotorTravelWasReadable();
+    testMotorTravelFirstCallAfterReset();
     testImuHeadingShortGap();
     testImuHeadingLongGap();
     testImuHeadingResetDuringShortGap();

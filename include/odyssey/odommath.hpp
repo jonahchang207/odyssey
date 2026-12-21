@@ -95,7 +95,11 @@ class MotorTravel {
          * Each motor that was readable on the previous call and is readable
          * now contributes its change in distance; the mean of those changes is
          * added to the total. A motor that comes back after being unreadable
-         * only sets a new baseline, and contributes from its next call.
+         * only sets a new baseline, and contributes from its next call. On
+         * the first call after construction or reset() that reads any motor,
+         * each readable motor counts from 0 (its encoder was just zeroed), so
+         * travel before that call isn't lost; one that only reads later sets
+         * a baseline like a returning motor.
          *
          * @param distances each motor's absolute wheel distance, inches. NaN
          *        marks a motor that can't be read. The size may change
@@ -118,7 +122,8 @@ class MotorTravel {
         bool wasReadable(std::size_t motor) const;
 
         /**
-         * @brief Set the total to 0 and forget every baseline
+         * @brief Set the total to 0 and forget every baseline; call it when the
+         * encoders are zeroed
          */
         void reset();
 
@@ -126,6 +131,8 @@ class MotorTravel {
         std::vector<float> baselines;
         std::vector<bool> valid;
         float total = 0;
+        /** whether a call since construction or reset() has read any motor */
+        bool started = false;
 };
 
 /**

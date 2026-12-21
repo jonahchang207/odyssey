@@ -86,7 +86,9 @@ class TrackingWheel {
          *
          * For drive motors this averages each motor's change since the last
          * call (see MotorTravel), so a motor that drops out or reconnects
-         * with a restarted encoder can't make the distance jump. A motor that
+         * with a restarted encoder can't make the distance jump. The first
+         * call after reset() counts from the tare, however late it comes
+         * (without a reset, from wherever the encoders were zeroed). A motor that
          * comes back is checked for the right encoder units: if they were
          * lost they are set again and the motor rejoins the average one call
          * later, otherwise it rejoins right away.
