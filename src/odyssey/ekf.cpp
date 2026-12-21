@@ -70,25 +70,24 @@ constexpr double kJoinTolerance = 1.0e-3;
 constexpr double kParallelSine = 1.0e-4;
 
 /**
- * How far the straight wall holding a hit extends from the hit point in one
- * direction (+1 toward x2, y2 of the hit segment, -1 toward x1, y1), over
- * collinear segments that meet end to end, in inches.
+ * How far the straight wall holding a segment extends beyond one of its ends
+ * (direction +1: beyond x2, y2; -1: beyond x1, y1), over collinear segments
+ * that meet end to end, in inches.
  */
-double walkWall(const mcl::FieldModel &field, std::size_t hit, double fraction, int direction) {
+double wallExtent(const mcl::FieldModel &field, std::size_t index, int direction) {
     const std::vector<mcl::Segment> &segments = field.segments;
-    const mcl::Segment &first = segments[hit];
+    const mcl::Segment &first = segments[index];
     double directionX = first.x2 - first.x1;
     double directionY = first.y2 - first.y1;
     const double firstLength = std::hypot(directionX, directionY);
     double endX = first.x2;
     double endY = first.y2;
-    double distance = (1.0 - fraction) * firstLength;
+    double distance = 0;
     if (direction < 0) {
         directionX = -directionX;
         directionY = -directionY;
         endX = first.x1;
         endY = first.y1;
-        distance = fraction * firstLength;
     }
     if (firstLength <= 0)
         return 0;
@@ -132,51 +131,10 @@ double walkWall(const mcl::FieldModel &field, std::size_t hit, double fraction, 
     return distance;
 }
 
-/**
- * Distance from a hit to the nearest real corner: the end of the straight
- * wall that the hit segment belongs to (collinear segments that meet end to
- * end are one wall), or the point where a segment at an angle touches it.
- */
-double distanceToCorner(const mcl::FieldModel &field, const mcl::RayHit &hit) {
-    const mcl::Segment &segment = field.segments[hit.segment];
-    const double segmentX = segment.x2 - segment.x1;
-    const double segmentY = segment.y2 - segment.y1;
-    const double length = std::hypot(segmentX, segmentY);
-    const double forward = walkWall(field, hit.segment, hit.fraction, 1);
-    const double backward = walkWall(field, hit.segment, hit.fraction, -1);
-    double nearest = std::min(forward, backward);
-    if (length <= 0)
-        return nearest;
 
-    // a segment at an angle that ends on this wall (a T junction) splits it
-    const double hitX = segment.x1 + hit.fraction * segmentX;
-    const double hitY = segment.y1 + hit.fraction * segmentY;
-    for (const mcl::Segment &other : field.segments) {
-        const double otherX = other.x2 - other.x1;
-        const double otherY = other.y2 - other.y1;
-        const double otherLength = std::hypot(otherX, otherY);
-        if (otherLength <= 0 ||
-            std::fabs(segmentX * otherY - segmentY * otherX) <= kParallelSine * length * otherLength)
-            continue;
-        for (const std::pair<double, double> end :
-             {std::pair<double, double>(other.x1, other.y1),
-              std::pair<double, double>(other.x2, other.y2)}) {
-            const double pointX = end.first - hitX;
-            const double pointY = end.second - hitY;
-            const double along = (pointX * segmentX + pointY * segmentY) / length;
-            const double across = std::fabs(pointX * segmentY - pointY * segmentX) / length;
-            if (across <= kJoinTolerance && along >= -backward - kJoinTolerance &&
-                along <= forward + kJoinTolerance)
-                nearest = std::min(nearest, std::fabs(along));
-        }
-    }
-    return nearest;
-}
-
-} // namespace
-
-RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
-                          const mcl::FieldModel &field) {
+/** The range model at a pose, except for distanceToSegmentEnd (see Filter::distanceToEnd). */
+RangeModel linearizeGeometry(const Pose &pose, const mcl::SensorModel &sensor,
+                             const mcl::FieldModel &field) {
     RangeModel model;
     model.hit = mcl::castRay(pose, sensor, field);
     if (!std::isfinite(model.hit.range))
@@ -212,8 +170,62 @@ RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
     model.jacobian[2] =
         -(normalDotOriginByTheta + model.hit.range * normalDotDirectionByTheta) / normalDotDirection;
     model.cosIncidence = static_cast<float>(std::fabs(normalDotDirection) / length);
-    model.distanceToSegmentEnd = static_cast<float>(distanceToCorner(field, model.hit));
     return model;
+}
+
+} // namespace
+
+RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
+                          const mcl::FieldModel &field) {
+    RangeModel model = linearizeGeometry(pose, sensor, field);
+    if (std::isfinite(model.hit.range))
+        model.distanceToSegmentEnd = Filter::distanceToEnd(Filter::wallRun(field, model.hit.segment),
+                                                           field.segments[model.hit.segment],
+                                                           model.hit.fraction);
+    return model;
+}
+
+Filter::WallRun Filter::wallRun(const mcl::FieldModel &field, std::size_t index) {
+    const mcl::Segment &segment = field.segments[index];
+    const double segmentX = segment.x2 - segment.x1;
+    const double segmentY = segment.y2 - segment.y1;
+    const double length = std::hypot(segmentX, segmentY);
+    WallRun run;
+    run.before = wallExtent(field, index, -1);
+    run.after = wallExtent(field, index, 1);
+    if (length <= 0)
+        return run;
+
+    // a segment at an angle that ends on this wall (a T junction) splits it
+    for (const mcl::Segment &other : field.segments) {
+        const double otherX = other.x2 - other.x1;
+        const double otherY = other.y2 - other.y1;
+        const double otherLength = std::hypot(otherX, otherY);
+        if (otherLength <= 0 ||
+            std::fabs(segmentX * otherY - segmentY * otherX) <= kParallelSine * length * otherLength)
+            continue;
+        for (const std::pair<double, double> end :
+             {std::pair<double, double>(other.x1, other.y1),
+              std::pair<double, double>(other.x2, other.y2)}) {
+            const double pointX = end.first - segment.x1;
+            const double pointY = end.second - segment.y1;
+            const double along = (pointX * segmentX + pointY * segmentY) / length;
+            const double across = std::fabs(pointX * segmentY - pointY * segmentX) / length;
+            if (across <= kJoinTolerance && along >= -run.before - kJoinTolerance &&
+                along <= length + run.after + kJoinTolerance)
+                run.junctions.push_back(along);
+        }
+    }
+    return run;
+}
+
+double Filter::distanceToEnd(const WallRun &run, const mcl::Segment &segment, double fraction) {
+    const double length = std::hypot(segment.x2 - segment.x1, segment.y2 - segment.y1);
+    const double hit = fraction * length;
+    double nearest = std::min((1.0 - fraction) * length + run.after, hit + run.before);
+    for (const double junction : run.junctions)
+        nearest = std::min(nearest, std::fabs(junction - hit));
+    return nearest;
 }
 
 Filter::Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorModel> sensors)
@@ -226,6 +238,9 @@ Filter::Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorMode
                                       kRadiansPerDegree),
       field_(std::move(field)), sensors_(std::move(sensors)) {
     results_.reserve(sensors_.size());
+    wallRuns_.reserve(field_.segments.size());
+    for (std::size_t index = 0; index < field_.segments.size(); ++index)
+        wallRuns_.push_back(wallRun(field_, index));
     initialize(Pose());
 }
 
@@ -288,7 +303,7 @@ void Filter::predict(const mcl::OdometryDelta &delta, float dtSeconds) {
 Filter::Screening Filter::screen(const mcl::Observation &observation) const {
     Screening screening;
     const mcl::SensorModel &sensor = sensors_[observation.sensorIndex];
-    screening.model = linearizeRange(state_, sensor, field_);
+    screening.model = linearizeGeometry(state_, sensor, field_);
     const RangeModel &model = screening.model;
     if (!std::isfinite(model.hit.range)) {
         screening.rejection = mcl::ObservationRejection::NO_MAP_INTERSECTION;
@@ -308,6 +323,9 @@ Filter::Screening Filter::screen(const mcl::Observation &observation) const {
         screening.rejection = mcl::ObservationRejection::OBLIQUE_INCIDENCE;
         return screening;
     }
+    // the corner distance comes after the cheaper gates: it is only needed here
+    screening.model.distanceToSegmentEnd = static_cast<float>(
+        distanceToEnd(wallRuns_[model.hit.segment], field_.segments[model.hit.segment], model.hit.fraction));
     if (model.distanceToSegmentEnd < config_.cornerMargin) {
         screening.rejection = mcl::ObservationRejection::NEAR_CORNER;
         return screening;

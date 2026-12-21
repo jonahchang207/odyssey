@@ -145,6 +145,9 @@ struct StepStatus {
  */
 class Filter {
     public:
+    friend RangeModel linearizeRange(const Pose &pose, const mcl::SensorModel &sensor,
+                                     const mcl::FieldModel &field);
+
     Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorModel> sensors);
 
     /** Reset to a known pose with the configured initial uncertainty. */
@@ -176,6 +179,18 @@ class Filter {
     double rotationFromTranslationRadians_ = 0;
     mcl::FieldModel field_;
     std::vector<mcl::SensorModel> sensors_;
+    /**
+     * The straight wall each map segment belongs to. The map never changes,
+     * so this is worked out once instead of for every ray
+     */
+    struct WallRun {
+        /** how far the wall extends beyond the segment's x1, y1 and beyond x2, y2, inches */
+        double before = 0;
+        double after = 0;
+        /** where other segments end on the wall, inches along the segment from x1, y1 (may be negative) */
+        std::vector<double> junctions;
+    };
+    std::vector<WallRun> wallRuns_;
     Pose state_;
     Covariance covariance_{};
     /** field-frame velocity over the last prediction: in/s, in/s, rad/s */
@@ -211,6 +226,10 @@ class Filter {
         mcl::ObservationRejection rejection = mcl::ObservationRejection::NONE;
     };
 
+    /** the wall run of one segment; the only place the walking logic lives */
+    static WallRun wallRun(const mcl::FieldModel &field, std::size_t index);
+    /** distance from a hit (fraction along its segment) to the nearer end of the straight wall, inches */
+    static double distanceToEnd(const WallRun &run, const mcl::Segment &segment, double fraction);
     void resetCovariance();
     void predict(const mcl::OdometryDelta &delta, float dtSeconds);
     /**

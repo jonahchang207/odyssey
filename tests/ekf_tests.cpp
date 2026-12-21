@@ -803,6 +803,69 @@ ObservationRejection downwardRejection(const FieldModel &field, float x, float *
     return filter.observationResults()[0].rejection;
 }
 
+void testFilterMatchesLinearizeRange() {
+    // The filter looks each wall's extent and junctions up in a table built
+    // once; linearizeRange works them out per call. Both must give the same
+    // verdict on every ray. The map has a split wall, a T junction on the
+    // bottom wall, a T junction on the right wall, a free-standing ledge and a
+    // corner of two segments that meet at an angle
+    const float edge = -70.2f;
+    FieldModel field = withBottomWall({{-70.2f, edge, -20, edge}, {-20, edge, 15, edge}, {15, edge, 70.2f, edge}});
+    field.segments.push_back({0, edge, 0, -40});
+    field.segments.push_back({40, 10, 70.2f, 10});
+    field.segments.push_back({-30, 20, -30, 45});
+    field.segments.push_back({-50, 30, -35, 50});
+    field.segments.push_back({-35, 50, -10, 50});
+
+    const ekf::Config config;
+    std::mt19937 random(11);
+    std::uniform_real_distribution<float> position(-68, 68);
+    std::uniform_real_distribution<float> heading(-kPi, kPi);
+    std::uniform_real_distribution<float> yaw(-180, 180);
+    std::size_t checked = 0;
+    std::size_t nearCorner = 0;
+    std::size_t mismatches = 0;
+    for (int trial = 0; trial < 3000; trial++) {
+        SensorModel sensor;
+        sensor.offsetX = 2;
+        sensor.offsetY = -1;
+        sensor.yaw = yaw(random);
+        sensor.maximumRange = 100;
+        const Pose pose(position(random), position(random), heading(random));
+        ekf::Filter filter(config, field, {sensor});
+        filter.initialize(pose);
+        const ekf::RangeModel model = ekf::linearizeRange(pose, sensor, field);
+        // a reading outside the sensor's own range never reaches the filter's gates
+        const bool usable = model.hit.range >= 2 && model.hit.range <= sensor.maximumRange;
+        const float range = usable ? model.hit.range : 10.0f;
+        filter.step({}, {{0, range, 63}}, 0);
+
+        ObservationRejection expected = ObservationRejection::NONE;
+        if (!std::isfinite(model.hit.range))
+            expected = ObservationRejection::NO_MAP_INTERSECTION;
+        else if (model.hit.range > sensor.maximumRange)
+            expected = ObservationRejection::EXPECTED_OUT_OF_RANGE;
+        else if (model.cosIncidence < std::cos(config.maximumIncidenceAngle * kPi / 180))
+            expected = ObservationRejection::OBLIQUE_INCIDENCE;
+        else if (model.distanceToSegmentEnd < config.cornerMargin)
+            expected = ObservationRejection::NEAR_CORNER;
+        const ObservationRejection actual = filter.observationResults()[0].rejection;
+        // a reading that passes every geometric gate is fused or gated by
+        // its residual; the free function has no opinion on that
+        const bool agree = expected == ObservationRejection::NONE
+                               ? (actual == ObservationRejection::NONE ||
+                                  actual == ObservationRejection::RESIDUAL_GATE)
+                               : actual == expected;
+        mismatches += agree ? 0 : 1;
+        nearCorner += expected == ObservationRejection::NEAR_CORNER;
+        checked++;
+    }
+    std::cout << "  filter vs linearizeRange: " << checked << " rays, " << nearCorner
+              << " near a corner, " << mismatches << " mismatches\n";
+    check(mismatches == 0, "the filter's table agrees with linearizeRange on every ray");
+    check(nearCorner > 100, "the map exercises corners and junctions");
+}
+
 void testCornerMargin() {
     // the bottom wall as six 23.4 in pieces, shuffled, some listed backwards
     const float edge = -70.2f;
@@ -887,6 +950,7 @@ int main() {
     testSteadyShiftWindow();
     testFacingPairMustBeConsistent();
     testCornerMargin();
+    testFilterMatchesLinearizeRange();
     testCovarianceHealth();
 
     if (failures != 0) {
