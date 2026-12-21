@@ -40,16 +40,18 @@ std::optional<std::size_t> resolve(const std::string& contents, const std::vecto
     const std::size_t firstBreak = contents.find('\n');
     std::string name = contents.substr(0, firstBreak);
     if (!name.empty() && name.back() == '\r') name.pop_back();
-    if (name.empty()) return std::nullopt;
-
+    std::optional<std::size_t> index;
     if (firstBreak != std::string::npos) {
         const std::size_t secondBreak = contents.find('\n', firstBreak + 1);
-        const std::optional<std::size_t> index =
-            parseIndex(contents.substr(firstBreak + 1, secondBreak == std::string::npos
-                                                           ? std::string::npos
-                                                           : secondBreak - firstBreak - 1));
-        if (index && *index < names.size() && oneLine(names[*index]) == name) return index;
+        index = parseIndex(contents.substr(firstBreak + 1, secondBreak == std::string::npos
+                                                               ? std::string::npos
+                                                               : secondBreak - firstBreak - 1));
     }
+    // an empty name is a real name only when an index line follows: an empty
+    // file, or a lone line break, is not a saved selection
+    if (name.empty() && !index) return std::nullopt;
+
+    if (index && *index < names.size() && oneLine(names[*index]) == name) return index;
     for (std::size_t i = 0; i < names.size(); i++)
         if (oneLine(names[i]) == name) return i;
     return std::nullopt;

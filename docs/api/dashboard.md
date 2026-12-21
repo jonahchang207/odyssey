@@ -36,7 +36,8 @@ Selection rules:
   saved index is used when the auton at that index still has the saved name, so
   two autons can share a name (say, a red and a blue "Rush"). If the list has
   changed and the index no longer matches, the first auton with that name is
-  selected, and a name that no longer exists leaves the default. Files from
+  selected, and a name that no longer exists leaves the default. An auton with an
+  empty name is restored the same way, by its index. Files from
   before the index was added (name only) restore by name.
 
 ## `DashboardConfig`

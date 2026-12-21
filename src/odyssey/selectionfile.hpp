@@ -23,7 +23,8 @@ std::string format(const std::string& name, std::size_t index);
  * The saved index wins when it is in range and the name there still matches,
  * so two autons sharing a name restore correctly. Otherwise (a stale index,
  * or an older file with the name alone) the first auton with the saved name
- * is used.
+ * is used. An auton may have an empty name: that restores only when an index
+ * line follows, so an empty file or a lone line break restores nothing.
  *
  * @param contents the file contents
  * @param names the name of each auton, in order

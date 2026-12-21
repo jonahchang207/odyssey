@@ -119,6 +119,20 @@ void testSelectionFile() {
     check(!file::resolve(std::string("\0\xff\xfe garbage", 12), names), "binary garbage");
     check(!file::resolve("Skills\n2\n", {}), "no autons");
 
+    // an auton may have an empty name; its index line still identifies it
+    const std::vector<std::string> blank = {"", "Skills", ""};
+    check(file::resolve(file::format("", 0), blank) == 0, "an empty name restores its own index");
+    check(file::resolve(file::format("", 2), blank) == 2, "a second empty name restores its own index");
+    check(file::resolve("\n0\n", blank) == 0, "an empty first line with an index");
+    check(file::resolve("\r\n2\r\n", blank) == 2, "an empty name with CRLF line endings");
+    check(file::resolve("\n1\n", blank) == 0, "an index at a named auton falls back to the first empty name");
+    check(file::resolve("\n99\n", blank) == 0, "an out-of-range index falls back to the first empty name");
+    check(!file::resolve("\n1\n", {"Rush", "Skills"}), "an empty name with no empty-named auton restores nothing");
+    check(!file::resolve("\n", blank), "a lone line break restores nothing, even with an empty-named auton");
+    check(!file::resolve("\n\n", blank), "an empty index line restores nothing");
+    check(!file::resolve("\nabc\n", blank), "an unreadable index restores nothing for an empty name");
+    check(!file::resolve("", blank), "an empty file restores nothing, even with an empty-named auton");
+
     // spaces, long names, and names that cannot be written on one line
     const std::vector<std::string> odd = {
         "Right Side Rush", std::string(300, 'a') + "1", std::string(300, 'a') + "2", "two\nlines", " padded "};
