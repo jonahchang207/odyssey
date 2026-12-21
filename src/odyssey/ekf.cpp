@@ -19,6 +19,10 @@ constexpr double kShiftAgreementSigmas = 2.0;
 constexpr double kShiftDifferenceScale = 0.7071067811865476;
 /** the shift's normal matrix counts as singular below this fraction of trace^2 (pairs under ~11 degrees apart) */
 constexpr double kSingularFraction = 1.0e-2;
+// a sensor's reading matches its known anomaly within this many sigmas of the
+// difference of two readings
+constexpr double kAnomalySigmas = 3.0;
+constexpr double kSqrtTwo = 1.4142135623730951;
 
 /** configuration angles are degrees; the filter math is radians */
 constexpr double kRadiansPerDegree = 3.14159265358979323846 / 180.0;
@@ -243,6 +247,8 @@ Filter::Filter(Config config, mcl::FieldModel field, std::vector<mcl::SensorMode
     gatedReadings_.reserve(sensors_.size());
     pairs_.reserve(sensors_.size() * sensors_.size());
     tracks_.reserve(sensors_.size() * sensors_.size());
+    anomalies_.resize(sensors_.size());
+    fusedReadings_.reserve(sensors_.size());
     wallRuns_.reserve(field_.segments.size());
     for (std::size_t index = 0; index < field_.segments.size(); ++index)
         wallRuns_.push_back(wallRun(field_, index));
@@ -263,6 +269,8 @@ void Filter::initialize(const Pose &mean) {
     velocity_ = {};
     results_.clear();
     clearWindow();
+    for (SensorAnomaly &anomaly : anomalies_)
+        anomaly = {};
 }
 
 void Filter::clearWindow() {
@@ -371,9 +379,15 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
     result.expectedRange = model.hit.range;
     result.residual = screening.residual;
     result.rejection = screening.rejection;
-    if (screening.rejection == mcl::ObservationRejection::RESIDUAL_GATE)
+    // what the sensor is known to read off the map (a robot in front of it, a
+    // low element it sees over) is gated however small: fusing it would drag
+    // the estimate toward the obstacle
+    if (result.rejection == mcl::ObservationRejection::NONE && config_.recoverySteps > 0 &&
+        matchesAnomaly(observation.sensorIndex, screening.residual, observation.range))
+        result.rejection = mcl::ObservationRejection::RESIDUAL_GATE;
+    if (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE)
         gated_.push_back(observation);
-    if (screening.rejection != mcl::ObservationRejection::NONE)
+    if (result.rejection != mcl::ObservationRejection::NONE)
         return false;
 
     const std::array<double, 3> &h = model.jacobian;
@@ -407,6 +421,10 @@ bool Filter::fuse(const mcl::Observation &observation, mcl::ObservationResult &r
             covariance_[i][j] += gain[i] * gain[j] * measurementVariance;
     stabilize(covariance_);
 
+    const double length = std::hypot(h[0], h[1]);
+    if (length > 0)
+        fusedReadings_.push_back({observation.sensorIndex, observation.range, result.residual,
+                                  h[0] / length, h[1] / length});
     return true;
 }
 
@@ -420,8 +438,9 @@ void Filter::relinearizeGated(StepStatus &status) {
         // a reading that no longer meets a wall it can be compared with drops
         if (screening.rejection == mcl::ObservationRejection::RESIDUAL_GATE ||
             screening.rejection == mcl::ObservationRejection::NONE)
-            gatedReadings_.push_back({screening.residual, screening.model.jacobian[0],
-                                      screening.model.jacobian[1], screening.rangeSigma});
+            gatedReadings_.push_back({observation.sensorIndex, observation.range, screening.residual,
+                                      screening.model.jacobian[0], screening.model.jacobian[1],
+                                      screening.rangeSigma});
     }
 }
 
@@ -431,11 +450,14 @@ void Filter::findFacingPairs(const std::vector<GatedReading> &gated, std::vector
     // A long reading A and a short reading B on facing walls are consistent
     // with one shift when their gradients are nearly opposite and both put the
     // shift the same distance along A's direction u. Each such pair gives the
-    // equation u . d = s, with s the mean of the two distances
+    // equation u . d = s, with s the mean of the two distances. A long reading
+    // its sensor is known to read off the map (over a low element, while the
+    // facing wall confirmed the estimate) is no evidence; a short one may still
+    // be an obstacle it knew, so it isn't held against the pair
     pairs.clear();
     for (const GatedReading &a : gated) {
         const double lengthA = std::hypot(a.gradientX, a.gradientY);
-        if (a.residual <= 0 || lengthA <= 0)
+        if (a.residual <= 0 || lengthA <= 0 || a.explained)
             continue;
         for (const GatedReading &b : gated) {
             const double lengthB = std::hypot(b.gradientX, b.gradientY);
@@ -457,6 +479,92 @@ void Filter::findFacingPairs(const std::vector<GatedReading> &gated, std::vector
                              kShiftAgreementSigmas * kShiftDifferenceScale * pairSigma});
         }
     }
+}
+
+double Filter::anomalyTolerance(double residual, double range) const {
+    // the sensor's noise at the longer of the range read and the range the
+    // map expects (it may see well past that wall, over a low element)
+    const double longer = std::max(range, range - residual);
+    return kAnomalySigmas * kSqrtTwo *
+           std::max(static_cast<double>(config_.rangeSigmaMinimum),
+                    static_cast<double>(config_.rangeSigmaFraction) * longer);
+}
+
+bool Filter::matchesAnomaly(std::size_t sensor, double residual, double range) const {
+    return sensor < anomalies_.size() && anomalies_[sensor].known &&
+           std::fabs(residual - anomalies_[sensor].residual) <= anomalyTolerance(residual, range);
+}
+
+bool Filter::weighAnomaly(std::size_t sensor, double residual, double range, double gradientX,
+                          double gradientY, bool fused) {
+    const std::size_t needed = std::max<std::size_t>(config_.recoverySteps, 1);
+    SensorAnomaly &anomaly = anomalies_[sensor];
+    anomaly.weighed = true;
+    // a reading within noise of a known anomaly is gated, so one that fused
+    // is beyond it: whatever the sensor read off the map is gone
+    if (fused && anomaly.known) {
+        anomaly = {};
+        anomaly.weighed = true;
+        return false;
+    }
+    // confirmed: another sensor's fused reading measured the estimate along
+    // this direction, so this one's difference from the map is its own
+    const double length = std::hypot(gradientX, gradientY);
+    bool confirmed = false;
+    for (const FusedReading &other : fusedReadings_)
+        confirmed = confirmed ||
+                    (other.sensor != sensor && length > 0 &&
+                     std::fabs(other.directionX * gradientX + other.directionY * gradientY) >=
+                         kFacingCosine * length);
+    const double tolerance = anomalyTolerance(residual, range);
+    if (!confirmed)
+        anomaly.candidateUpdates = 0;
+    else if (anomaly.candidateUpdates > 0 && std::fabs(residual - anomaly.candidate) <= tolerance) {
+        anomaly.candidateUpdates++;
+        anomaly.candidate +=
+            (residual - anomaly.candidate) / static_cast<double>(anomaly.candidateUpdates);
+    } else {
+        anomaly.candidate = residual;
+        anomaly.candidateUpdates = 1;
+    }
+    // one update off the map while confirmed could be the estimate moving
+    // between two readings' gates (a collision mid-step); recoverySteps of
+    // them steady cannot. A sensor whose readings average inside the gate is
+    // only biased, and keeps being fused
+    if (anomaly.candidateUpdates >= needed &&
+        std::fabs(anomaly.candidate) >= std::sqrt(static_cast<double>(config_.innovationGate)) *
+                                            tolerance / (kAnomalySigmas * kSqrtTwo)) {
+        anomaly.residual = anomaly.candidate;
+        anomaly.known = true;
+    }
+    const bool explained = matchesAnomaly(sensor, residual, range);
+    // a reading nearer the map than the anomaly may be noise, or the obstacle
+    // gone: only recoverySteps of them in a row forget it
+    const bool nearerAnomaly = std::fabs(residual - anomaly.residual) < std::fabs(residual);
+    anomaly.missed = explained && nearerAnomaly ? 0 : anomaly.missed + 1;
+    if (anomaly.missed >= needed)
+        anomaly.known = false;
+    return explained;
+}
+
+void Filter::weighAnomalies() {
+    const std::size_t needed = std::max<std::size_t>(config_.recoverySteps, 1);
+    for (SensorAnomaly &anomaly : anomalies_)
+        anomaly.weighed = false;
+    for (const FusedReading &reading : fusedReadings_)
+        if (!anomalies_[reading.sensor].weighed)
+            weighAnomaly(reading.sensor, reading.residual, reading.range, reading.directionX,
+                         reading.directionY, true);
+    for (GatedReading &reading : gatedReadings_)
+        if (!anomalies_[reading.sensor].weighed)
+            reading.explained = weighAnomaly(reading.sensor, reading.residual, reading.range,
+                                             reading.gradientX, reading.gradientY, false);
+        else
+            reading.explained = matchesAnomaly(reading.sensor, reading.residual, reading.range);
+    // no reading to compare: nothing to learn from, and it no longer matches
+    for (SensorAnomaly &anomaly : anomalies_)
+        if (!anomaly.weighed && ++anomaly.missed >= needed)
+            anomaly.known = false;
 }
 
 void Filter::ShiftEquations::add(const FacingPair &pair) {
@@ -586,6 +694,7 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     StepStatus status;
     results_.clear();
     gated_.clear();
+    fusedReadings_.clear();
     if (std::isfinite(delta.forward) && std::isfinite(delta.rightward) &&
         std::isfinite(delta.theta))
         predict(delta, dtSeconds);
@@ -622,13 +731,18 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // also counts, but only widens the uncertainty: there is nothing to
     // measure a shift with. A lone long reading while other walls agree, such
     // as a person standing just outside the field, counts for nothing.
+    // a long reading its sensor is known to read off the map isn't one
     bool gatedLong = false;
     for (const mcl::ObservationResult &result : results_)
-        gatedLong = gatedLong || (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE &&
-                                  result.residual > 0 &&
-                                  result.residual <= config_.maximumResidual);
+        gatedLong = gatedLong ||
+                    (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE &&
+                     result.residual > 0 && result.residual <= config_.maximumResidual &&
+                     !matchesAnomaly(result.observation.sensorIndex, result.residual,
+                                     result.observation.range));
     const bool onlyLong = gatedLong && status.fusedCount == 0;
     relinearizeGated(status);
+    if (config_.recoverySteps > 0)
+        weighAnomalies();
     findFacingPairs(gatedReadings_, pairs_);
     const bool shifted = weighFacingPairs(onlyLong);
     if (shifted || onlyLong)
@@ -657,6 +771,9 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
             state_.x += static_cast<float>(shiftX);
             state_.y += static_cast<float>(shiftY);
         }
+        // sensors' anomalies stay: one the jump moved past no longer matches
+        // and is forgotten in recoverySteps updates, and one across it (a
+        // reading over a low element on the other axis) still holds
         clearWindow();
         covariance_[0][0] += square(config_.initialSigmaX);
         covariance_[1][1] += square(config_.initialSigmaY);

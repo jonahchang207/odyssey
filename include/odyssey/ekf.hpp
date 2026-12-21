@@ -76,14 +76,21 @@ struct Config {
      * including the last, or its count starts again (a partner robot driving
      * about, or crossing a beam for fewer updates). An update with no pair at
      * all and nothing fused neither breaks the count nor ends it, and a pair
-     * on the other axis coming or going doesn't disturb it. The filter then moves the estimate
-     * by the least-squares shift over every direction that made the count
-     * and widens its uncertainty by the initial sigmas. Obstacles only ever
+     * on the other axis coming or going doesn't disturb it. The filter then
+     * moves the estimate by the least-squares shift over every direction that
+     * made the count and widens its uncertainty by the initial sigmas.
+     * Obstacles only ever
      * shorten readings, so a facing long and short pair that agree on the
      * shift mean the estimate itself is off,
-     * e.g. after a collision. This relies on the map holding only surfaces
-     * the sensors see at their mounting height: a low element they can see
-     * over makes readings longer than the map predicts. The jump is not
+     * e.g. after a collision. That needs the map to hold only surfaces the
+     * sensors see at their mounting height: a low element they can see over
+     * makes readings longer than the map predicts. The filter learns such a
+     * reading when it holds for recoverySteps updates while the facing wall
+     * confirms the estimate, at least gate-sized; then it is gated rather
+     * than fused, and a long one never makes a pair, until the sensor reads
+     * nearer the map for recoverySteps updates. A long reading that appears
+     * while the facing sensor is already blocked can't be told from a
+     * collision and still counts. The jump is not
      * limited by maximumResidual, and heading is never moved. In CORRECTION
      * mode the driving pose only follows a recovery up to
      * CorrectionConfig::maximumTranslationCorrection (the localization service
@@ -202,12 +209,43 @@ class Filter {
     std::vector<mcl::ObservationResult> results_;
     /** a gated reading, linearized at the state it will be compared with */
     struct GatedReading {
+        std::size_t sensor;
+        /** measured range, inches */
+        double range;
         double residual;
         /** d(range) / d(x, y); its magnitude is 1 / cos(incidence) */
         double gradientX;
         double gradientY;
         /** the reading's own noise, in inches of range */
         double sigma;
+        /**
+         * what its sensor already read off the map while the estimate was
+         * confirmed: never the long reading of a pair
+         */
+        bool explained = false;
+    };
+    /**
+     * How one sensor has read off the map while a fused reading along the
+     * same direction (within 20 degrees, either way round) confirmed the
+     * estimate there: something the map lacks, such as a robot in front of it
+     * or a low element it sees over. A reading that matches it says nothing
+     * about the estimate: it isn't fused, and a long one never makes a facing
+     * pair
+     */
+    struct SensorAnomaly {
+        /**
+         * the steady residual being measured, and over how many confirmed
+         * updates (fused or gated; one without a reading is skipped)
+         */
+        double candidate = 0;
+        std::size_t candidateUpdates = 0;
+        /** the residual once it held for recoverySteps confirmed updates, at least gate-sized */
+        double residual = 0;
+        bool known = false;
+        /** updates in a row since a reading last matched it, nearer it than the map */
+        std::size_t missed = 0;
+        /** whether this update has been weighed yet */
+        bool weighed = false;
     };
     /**
      * A long and a short gated reading on facing walls: a shift d of the
@@ -263,6 +301,18 @@ class Filter {
     std::size_t longGatedSteps_ = 0;
     /** the window's directions; only one seen on every update of the window moves the estimate */
     std::vector<DirectionTrack> tracks_;
+    /** one per sensor */
+    std::vector<SensorAnomaly> anomalies_;
+    /** a reading fused this step, as it compared with the map just before */
+    struct FusedReading {
+        std::size_t sensor;
+        double range;
+        double residual;
+        /** unit d(range) / d(x, y) */
+        double directionX;
+        double directionY;
+    };
+    std::vector<FusedReading> fusedReadings_;
 
     /** how a reading compares with the map at the current state */
     struct Screening {
@@ -295,6 +345,20 @@ class Filter {
     bool weighFacingPairs(bool idle);
     /** forget the window and its direction tracks */
     void clearWindow();
+    /**
+     * Learn each sensor's anomaly from this step's gated and fused readings,
+     * and mark the gated readings it explains. A sensor that fuses forgets its
+     * own, and so does one whose readings stay nearer the map than it, or
+     * stop, for recoverySteps updates
+     */
+    void weighAnomalies();
+    /** weighAnomalies() for one reading of a sensor */
+    bool weighAnomaly(std::size_t sensor, double residual, double range, double gradientX,
+                      double gradientY, bool fused);
+    /** Whether a reading is within noise of what its sensor is known to read off the map. */
+    bool matchesAnomaly(std::size_t sensor, double residual, double range) const;
+    /** how far two readings of one anomaly at this measured range may differ by noise alone */
+    double anomalyTolerance(double residual, double range) const;
     /** Run every gate on a reading at the current state and covariance. */
     Screening screen(const mcl::Observation &observation) const;
     /**

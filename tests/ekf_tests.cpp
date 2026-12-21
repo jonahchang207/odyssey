@@ -914,6 +914,128 @@ void testSteadyShiftWindow() {
     near(copy.pose().x, truth.x, 1.0, "a copied filter re-acquires");
 }
 
+void testKnownAnomalies() {
+    // sensors: 0 front (+y), 1 right (+x), 2 back (-y), 3 left (-x); the
+    // robot faces +y, so the front and back sensors measure y
+    const std::vector<SensorModel> sensors = fourSensors();
+    const Pose start(-7, 0, kPi / 2);
+
+    // the back sensor sees 11 in past the wall it should meet (over a low
+    // element) while the front sensor confirms the estimate; then a partner
+    // robot parks 11 in in front of the front sensor, standing or creeping
+    // closer. Together they look like an 11 in shift along y, but the long
+    // reading was already known to be off the map
+    for (const float creep : {0.0f, 0.5f, 1.0f}) {
+        ekf::Filter filter(ekf::Config{}, kField, sensors);
+        filter.initialize(start);
+        for (int i = 0; i < 40; i++) {
+            std::vector<Observation> readings = readingsAt(start, sensors);
+            readings[2].range += 11;
+            filter.step({}, readings, 0.05f);
+        }
+        int reacquisitions = 0;
+        double worstMove = 0;
+        float gap = 11;
+        for (int i = 0; i < 200; i++) {
+            std::vector<Observation> readings = readingsAt(start, sensors);
+            readings[2].range += 11;
+            readings[0].range -= gap;
+            gap = std::fmin(gap + creep, 40.0f);
+            reacquisitions += filter.step({}, readings, 0.05f).reacquiring;
+            worstMove = std::fmax(worstMove, std::fabs(filter.pose().y - start.y));
+        }
+        const std::string speed = std::to_string(static_cast<int>(creep * 20)) + " in/s";
+        check(reacquisitions == 0,
+              "a partner robot at " + speed + " beside a known long reading doesn't re-acquire");
+        check(worstMove < 0.5, "a partner robot at " + speed +
+                                   " beside a known long reading doesn't move y (worst " +
+                                   std::to_string(worstMove) + " in)");
+    }
+
+    // the same during a genuine 14 in collision along x: x still recovers,
+    // and y stays put however long the partner robot stays
+    {
+        ekf::Filter filter(ekf::Config{}, kField, sensors);
+        filter.initialize(start);
+        for (int i = 0; i < 40; i++) {
+            std::vector<Observation> readings = readingsAt(start, sensors);
+            readings[2].range += 11;
+            filter.step({}, readings, 0.05f);
+        }
+        const Pose truth(start.x + 14, start.y, start.theta);
+        for (int i = 0; i < 100; i++) {
+            std::vector<Observation> readings = readingsAt(truth, sensors);
+            readings[2].range += 11;
+            readings[0].range -= 11;
+            filter.step({}, readings, 0.05f);
+        }
+        near(filter.pose().x, truth.x, 0.5, "x recovers beside a known long reading");
+        near(filter.pose().y, truth.y, 0.5, "y stays put beside a known long reading");
+    }
+
+    // the other way round: a partner robot 20 in in front of the front sensor
+    // while the back one confirms the estimate, then it shoves the robot 14 in
+    // toward the front wall and leaves. The front reading (14 in short) is
+    // within noise of the obstacle it knew, but the back reading is long and
+    // nothing explains that: y still recovers. Further back, so both stay in
+    // range after the shove
+    {
+        const Pose back(start.x, start.y - 10, start.theta);
+        ekf::Filter filter = settledAt(ekf::Config{}, sensors, back);
+        for (int i = 0; i < 40; i++) {
+            std::vector<Observation> readings = readingsAt(back, sensors);
+            readings[0].range -= 20;
+            filter.step({}, readings, 0.05f);
+        }
+        const Pose truth(back.x, back.y + 14, back.theta);
+        int recovered = 0;
+        for (int i = 1; i <= 60 && recovered == 0; i++) {
+            filter.step({}, readingsAt(truth, sensors), 0.05f);
+            if (std::fabs(filter.pose().y - truth.y) < 1)
+                recovered = i;
+        }
+        check(recovered > 0 && recovered <= static_cast<int>(ekf::Config{}.recoverySteps),
+              "a shove by a partner robot the front sensor knew still recovers (took " +
+                  std::to_string(recovered) + ")");
+    }
+
+    // a partner robot 10 in in front of the front sensor, then gone: the
+    // reading is within noise of the obstacle, nearer the map, and the sensor
+    // fuses again within recoverySteps updates
+    {
+        ekf::Filter filter = settledAt(ekf::Config{}, sensors, start);
+        for (int i = 0; i < 40; i++) {
+            std::vector<Observation> readings = readingsAt(start, sensors);
+            readings[0].range -= 10;
+            filter.step({}, readings, 0.05f);
+        }
+        int fusedAgain = 0;
+        for (int i = 1; i <= 20 && fusedAgain == 0; i++) {
+            filter.step({}, readingsAt(start, sensors), 0.05f);
+            if (filter.observationResults()[0].rejection == ObservationRejection::NONE)
+                fusedAgain = i;
+        }
+        check(fusedAgain > 0 && fusedAgain <= static_cast<int>(ekf::Config{}.recoverySteps) + 1,
+              "a sensor fuses again once its obstacle leaves (after " +
+                  std::to_string(fusedAgain) + " updates)");
+    }
+
+    // a sensor that only reads a little long (mounting off by 3 in) is biased,
+    // not blocked: it keeps being fused
+    {
+        ekf::Filter filter = settledAt(ekf::Config{}, sensors, start);
+        int backFused = 0;
+        for (int i = 0; i < 100; i++) {
+            std::vector<Observation> readings = readingsAt(start, sensors);
+            readings[2].range += 3;
+            filter.step({}, readings, 0.05f);
+            backFused += filter.observationResults()[2].rejection == ObservationRejection::NONE;
+        }
+        check(backFused == 100,
+              "a slightly biased sensor keeps fusing (" + std::to_string(backFused) + "/100)");
+    }
+}
+
 void testFacingPairMustBeConsistent() {
     // The reviewer's scenario: walls ~40 in away, one sensor reads 20 in long
     // (it sees over a low element that is in the map) and the facing sensor
@@ -1136,6 +1258,7 @@ int main() {
     testRecoveryIgnoresUnrelatedReadings();
     testSteadyShiftWindow();
     testFacingPairMustBeConsistent();
+    testKnownAnomalies();
     testCornerMargin();
     testFilterMatchesLinearizeRange();
     testCovarianceHealth();

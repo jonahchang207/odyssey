@@ -88,7 +88,9 @@ the same error into every correction from that sensor.
 refresh, or the filter re-fuses the same reading as if it were new. Turn on
 `telemetryEnabled` to see each sensor's range, predicted range, residual,
 and rejection reason (`OBLIQUE_INCIDENCE`, `NEAR_CORNER`, `RESIDUAL_GATE`,
-and the hardware checks).
+and the hardware checks). `RESIDUAL_GATE` also marks a reading that matches
+what its sensor is known to read off the map (see
+[re-acquisition](#re-acquisition-after-a-collision)).
 
 ## Research conclusions
 
@@ -273,17 +275,44 @@ it waits for the next re-acquisition.
 
 So an obstacle beside one sensor, or two unrelated readings on different
 axes, never moves the estimate, however long it lasts, and neither does a
-robot passing quickly through a beam. The check only rejects a shift that
-changes faster than noise explains: a partner robot that stands still or
-creeps (about 20 in/s or slower at the default 50 ms update) in front of one
-sensor while the facing sensor reads long, say over a low element, can still
-trigger a false jump.
+robot passing quickly through a beam. The steady-shift check alone can't
+reject a partner robot that stands still or creeps in front of one sensor
+while the facing sensor reads long, say over a low element: that changes no
+faster than a real shift.
+
+The filter catches that case by remembering what each sensor reads off the
+map. While a fused reading along the same direction (within 20°, either way
+round) confirms the estimate, a sensor whose readings stay off the map by
+the same amount for `recoverySteps` updates, at least gate-sized (about 2.6
+sigma) on average, has an *anomaly*: something the map lacks, a robot in
+front of it or a low element it sees over. A reading within noise of it (3
+sigma of the difference of two readings) says nothing about the estimate. It
+is gated rather than fused (telemetry shows `RESIDUAL_GATE`), so a partner
+robot or a low element doesn't pull the estimate either, and a long one never
+makes a facing pair. So a long reading that was there first, with the facing
+wall agreeing, can't pair with a robot that turns up in front of the facing
+sensor later, however long it stays or however slowly it creeps. A sensor
+forgets its anomaly when a reading clearly away from it fuses, or after
+`recoverySteps` updates of reading nearer the map than it (or not at all),
+so one that sees the wall again fuses within about `recoverySteps` updates.
+
+Only a known *long* reading is excluded from pairs. A short one may be a
+robot the sensor knew that has since shoved this one and left, and the long
+reading facing it then has nothing to explain it, so that collision still
+recovers. The flip side is the one case still unprotected: a long reading
+that appears while the facing sensor is *already* blocked, or on the same
+update, looks exactly like a collision during a standoff, and can still
+trigger a false jump after `recoverySteps` updates. A sensor whose readings
+average inside the gate (a mounting offset a little off) isn't treated as
+blocked, and keeps being fused.
 
 !!! warning "Map only what the sensors see"
     The re-acquisition above assumes obstacles only ever shorten readings. Put
     only surfaces the distance sensors actually see at their mounting height
     in the map: a low element they can see over makes readings *longer* than
-    the map predicts, which looks like a shifted robot.
+    the map predicts, which looks like a shifted robot. Learned anomalies
+    only cover a long reading that holds while the facing wall agrees, and
+    one off by less than the gate is still fused and pulls the estimate.
 
 Two other cases do not move the estimate. A long reading gated within
 `maximumResidual` while *nothing* fused only widens $P$, since there is no

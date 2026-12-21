@@ -131,7 +131,8 @@ segments. Additional static `mcl::Segment` values may be appended. Do not add
 movable game objects to the map, and map only surfaces the distance sensors
 actually see at their mounting height: a low element they can see over makes
 readings longer than the map predicts, and the Kalman estimator's
-re-acquisition reads that as a shifted robot. The Kalman estimator treats
+re-acquisition reads that as a shifted robot (it learns such a reading only
+while the facing wall confirms the estimate). The Kalman estimator treats
 collinear segments that meet end to end as one wall and ignores features
 narrower than 2 × `cornerMargin`.
 
