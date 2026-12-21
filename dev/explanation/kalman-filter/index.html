@@ -1,0 +1,2182 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Unreleased Odyssey documentation built from the dev branch">
+      
+      
+      
+        <link rel="canonical" href="https://jonahchang207.github.io/odyssey/dev/explanation/kalman-filter/">
+      
+      
+        <link rel="prev" href="../monte-carlo-localization/">
+      
+      
+        <link rel="next" href="../../api/chassis/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/odyssey-mark.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Kalman Filter Localization - Odyssey Developer Preview</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/material-2026.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="cyan">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#kalman-filter-localization" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+        <aside class="md-banner">
+          <div class="md-banner__inner md-grid md-typeset">
+            
+            
+  
+    <div class="odyssey-dev-banner">
+      <strong>Developer preview</strong>
+      <span>Unreleased documentation built from <code>dev</code>. Content and links may change.</span>
+      <a href="https://github.com/jonahchang207/odyssey/tree/dev">View dev branch</a>
+      <a href="https://jonahchang207.github.io/odyssey/">Stable docs</a>
+    </div>
+  
+
+          </div>
+          
+        </aside>
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Odyssey Developer Preview" class="md-header__button md-logo" aria-label="Odyssey Developer Preview" data-md-component="logo">
+      
+  <img src="../../assets/odyssey-mark.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Odyssey Developer Preview
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Kalman Filter Localization
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="cyan"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="cyan"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/jonahchang207/odyssey" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    odyssey
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/installation/" class="md-tabs__link">
+          
+  
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../tutorials/tuning/" class="md-tabs__link">
+          
+  
+  
+  Tutorials
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../odometry-math/" class="md-tabs__link">
+          
+  
+  
+  How It Works
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../api/chassis/" class="md-tabs__link">
+          
+  
+  
+  API Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Odyssey Developer Preview" class="md-nav__button md-logo" aria-label="Odyssey Developer Preview" data-md-component="logo">
+      
+  <img src="../../assets/odyssey-mark.svg" alt="logo">
+
+    </a>
+    Odyssey Developer Preview
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/jonahchang207/odyssey" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    odyssey
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/hardware/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Hardware Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/coordinates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The Coordinate System
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/first-autonomous/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your First Autonomous
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/tuning/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tuning the PIDs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/driver-control/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Driver Control
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/pure-pursuit/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pure Pursuit Paths
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/dashboard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Brain Screen & Autons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/workflow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Team Workflow & CLI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How It Works
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    How It Works
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../odometry-math/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The Odometry Math
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monte-carlo-localization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Monte Carlo Localization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kalman Filter Localization
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Kalman Filter Localization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#why-a-kalman-filter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why a Kalman filter
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#from-shadow-to-correction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From shadow to correction
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#research-conclusions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Research conclusions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-filter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The filter
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The filter">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        State
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#prediction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prediction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#measurement-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurement model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#measurement-noise" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurement noise
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gating" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#heading-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Heading policy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#re-acquisition-after-a-collision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Re-acquisition after a collision
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#numerical-safety" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Numerical safety
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#defaults" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Defaults
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/chassis/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chassis
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/odometry/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Odometry
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/localization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Localization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/dashboard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard & Autons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/helpers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Helpers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#why-a-kalman-filter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why a Kalman filter
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Configuration
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Configuration">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#from-shadow-to-correction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From shadow to correction
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#research-conclusions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Research conclusions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-filter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The filter
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The filter">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        State
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#prediction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prediction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#measurement-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurement model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#measurement-noise" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measurement noise
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#gating" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#heading-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Heading policy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#re-acquisition-after-a-collision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Re-acquisition after a collision
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#numerical-safety" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Numerical safety
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#defaults" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Defaults
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="kalman-filter-localization">Kalman filter localization<a class="headerlink" href="#kalman-filter-localization" title="Permanent link">&para;</a></h1>
+<p>Odyssey's extended Kalman filter (EKF) fuses odometry with V5 Distance
+Sensors aimed at the field walls. Odometry is smooth and responsive but
+drifts: wheel slip, a few percent of scale error, and every shove from
+another robot accumulate forever. A distance sensor never drifts, but it is
+noisy, slow, and easily blocked. The filter keeps odometry's smoothness while
+the walls continuously pull its error back toward zero.</p>
+<p>Like <a href="../monte-carlo-localization/">Monte Carlo localization</a>, it is an
+optional layer: the 10 ms odometry loop is unchanged, raw odometry stays
+available through <code>getOdometryPose()</code>, and nothing reaches the driving pose
+unless you select correction mode.</p>
+<h2 id="why-a-kalman-filter">Why a Kalman filter<a class="headerlink" href="#why-a-kalman-filter" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Kalman filter</th>
+<th>Monte Carlo localization</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Work per update (4 sensors)</td>
+<td>4 raycasts and some 3×3 math</td>
+<td>~2000 raycasts (500 particles)</td>
+</tr>
+<tr>
+<td>Output</td>
+<td>deterministic, smooth</td>
+<td>particle mean, jitters slightly</td>
+</tr>
+<tr>
+<td>Uncertainty</td>
+<td>explicit covariance</td>
+<td>particle spread</td>
+</tr>
+<tr>
+<td>Starting pose</td>
+<td>must be known (<code>setPose</code>)</td>
+<td>must be known (<code>setPose</code>)</td>
+</tr>
+<tr>
+<td>Ambiguous poses</td>
+<td>one hypothesis only</td>
+<td>can hold several</td>
+</tr>
+</tbody>
+</table>
+<p>Both start from a known pose in Odyssey, so the particle filter's ability to
+hold several hypotheses rarely matters. The EKF is the better choice for
+most robots; MCL remains available for comparison and experiments.</p>
+<h2 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h2>
+<p>Mount four V5 Distance Sensors facing the four walls, as far apart as your
+build allows, with nothing of the robot in front of their windows. Then
+configure localization after the chassis has calibrated:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">pros</span><span class="o">::</span><span class="n">Distance</span><span class="w"> </span><span class="nf">frontDistance</span><span class="p">(</span><span class="mi">13</span><span class="p">);</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">pros</span><span class="o">::</span><span class="n">Distance</span><span class="w"> </span><span class="nf">rightDistance</span><span class="p">(</span><span class="mi">14</span><span class="p">);</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="n">pros</span><span class="o">::</span><span class="n">Distance</span><span class="w"> </span><span class="nf">backDistance</span><span class="p">(</span><span class="mi">15</span><span class="p">);</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="n">pros</span><span class="o">::</span><span class="n">Distance</span><span class="w"> </span><span class="nf">leftDistance</span><span class="p">(</span><span class="mi">16</span><span class="p">);</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="kt">void</span><span class="w"> </span><span class="nf">initialize</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">    </span><span class="n">chassis</span><span class="p">.</span><span class="n">calibrate</span><span class="p">();</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">    </span><span class="n">odyssey</span><span class="o">::</span><span class="n">LocalizationConfig</span><span class="w"> </span><span class="n">localization</span><span class="p">;</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">    </span><span class="n">localization</span><span class="p">.</span><span class="n">estimator</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">odyssey</span><span class="o">::</span><span class="n">LocalizationEstimator</span><span class="o">::</span><span class="n">KALMAN</span><span class="p">;</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">    </span><span class="n">localization</span><span class="p">.</span><span class="n">mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">odyssey</span><span class="o">::</span><span class="n">LocalizationMode</span><span class="o">::</span><span class="n">SHADOW</span><span class="p">;</span><span class="w"> </span><span class="c1">// CORRECTION once verified</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">    </span><span class="n">localization</span><span class="p">.</span><span class="n">distanceSensors</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">        </span><span class="p">{</span><span class="o">&amp;</span><span class="n">frontDistance</span><span class="p">,</span><span class="w"> </span><span class="p">{.</span><span class="n">offsetX</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">offsetY</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">yawDegrees</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">}},</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">        </span><span class="p">{</span><span class="o">&amp;</span><span class="n">rightDistance</span><span class="p">,</span><span class="w"> </span><span class="p">{.</span><span class="n">offsetX</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">offsetY</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">yawDegrees</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">90</span><span class="p">}},</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="w">        </span><span class="p">{</span><span class="o">&amp;</span><span class="n">backDistance</span><span class="p">,</span><span class="w"> </span><span class="p">{.</span><span class="n">offsetX</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">offsetY</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">-6</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">yawDegrees</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">180</span><span class="p">}},</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="w">        </span><span class="p">{</span><span class="o">&amp;</span><span class="n">leftDistance</span><span class="p">,</span><span class="w"> </span><span class="p">{.</span><span class="n">offsetX</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">-6</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">offsetY</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">yawDegrees</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">-90</span><span class="p">}},</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a><span class="w">    </span><span class="p">};</span>
+<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">odyssey</span><span class="o">::</span><span class="n">configureLocalization</span><span class="p">(</span><span class="n">localization</span><span class="p">))</span>
+<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="w">        </span><span class="n">odyssey</span><span class="o">::</span><span class="n">startLocalization</span><span class="p">();</span>
+<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="p">}</span>
+</code></pre></div>
+<p>Each mount is measured from the tracking center: <code>offsetX</code> to the right,
+<code>offsetY</code> forward (inches), and <code>yawDegrees</code> clockwise from straight ahead in compass
+degrees (front <code>0</code>, right <code>90</code>, back <code>180</code>, left <code>-90</code>). Measure them carefully; a mount that is off by half an inch puts
+the same error into every correction from that sensor.</p>
+<div class="admonition warning">
+<p class="admonition-title">Use field coordinates</p>
+<p>The default map, <code>mcl::FieldModel::rectangle(-70.2, 70.2, -70.2, 70.2)</code>,
+is the field's inside walls with <code>(0, 0)</code> at the center and <code>+y</code> away
+from your driver station. <code>chassis.setPose</code> must place the robot in that
+same frame, e.g. <code>chassis.setPose(-36, -62, 0)</code>, not <code>(0, 0, 0)</code> at your
+starting tile. Otherwise every reading disagrees with the map and is
+rejected. If your paths use another origin, shift the rectangle to match.</p>
+</div>
+<h3 id="from-shadow-to-correction">From shadow to correction<a class="headerlink" href="#from-shadow-to-correction" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong><code>SHADOW</code></strong> (the example's default): motions drive on raw odometry while
+   <code>getLocalizedPose()</code> and <code>getLocalizationStatus()</code> show what the filter
+   thinks. Park the robot at measured spots and compare. Drive routes and
+   watch the filter hold position while odometry drifts.</li>
+<li><strong><code>CORRECTION</code></strong>: the driving pose follows the filter through the gates in
+   <code>localization.correction</code>. By default (<code>requireStationary = true</code>)
+   corrections are applied while the robot is stopped, at most 0.5" per
+   update, and then held while it drives, so a correction never lands in the
+   middle of a PID motion. The filter itself keeps tracking while moving, so
+   the moment the robot stops, the pose snaps toward an estimate that is
+   already current. Set <code>requireStationary = false</code> for continuous
+   correction once you trust it, and consider a smaller
+   <code>maximumTranslationStep</code> so corrections stay gentle mid-motion.</li>
+</ol>
+<p><code>updatePeriodMs</code> (50 ms by default) should not be faster than the sensors
+refresh, or the filter re-fuses the same reading as if it were new. Turn on
+<code>telemetryEnabled</code> to see each sensor's range, predicted range, residual,
+and rejection reason (<code>OBLIQUE_INCIDENCE</code>, <code>NEAR_CORNER</code>, <code>RESIDUAL_GATE</code>,
+and the hardware checks). <code>RESIDUAL_GATE</code> also marks a reading that matches
+what its sensor is known to read off the map (see
+<a href="#re-acquisition-after-a-collision">re-acquisition</a>).</p>
+<h2 id="research-conclusions">Research conclusions<a class="headerlink" href="#research-conclusions" title="Permanent link">&para;</a></h2>
+<ol>
+<li>The <a href="https://kb.vex.com/hc/en-us/articles/360050696511-Using-the-Distance-Sensor-with-VEX-V5">VEX V5 Distance Sensor guide</a>
+   gives a 20–2000 mm range with approximately ±15 mm accuracy below 200 mm
+   and approximately 5% above. The default measurement noise is exactly that:
+   <span class="arithmatex">\(\sigma = \max(0.6'',\ 0.05\,r)\)</span>.</li>
+<li>The <a href="https://pros.cs.purdue.edu/v5/pros-4/classpros_1_1v5_1_1Distance.html">PROS 4 Distance API</a>
+   reports confidence (0–63) only beyond 200 mm, <code>9999</code> for no object, and
+   <code>PROS_ERR</code> on failure. Readings are validated exactly as for MCL.</li>
+<li>Thrun, Burgard, and Fox's <a href="http://www.probabilistic-robotics.org/"><em>Probabilistic Robotics</em></a>
+   (EKF localization, chapter 7) gives the structure used here: an odometry
+   motion model linearized about the current estimate, and a range
+   measurement model linearized about the predicted pose.</li>
+<li>Independent scalar measurements can be fused one at a time, relinearizing
+   after each. This avoids inverting a matrix and lets every reading be gated
+   on its own.</li>
+<li>The covariance update uses the
+   <a href="https://en.wikipedia.org/wiki/Kalman_filter">Joseph form</a>, which stays
+   symmetric positive definite under rounding and stays correct when the
+   gain is deliberately modified, as it is for heading below.</li>
+<li>The public <a href="https://github.com/NlGanma/vex-v5-localization">NlGanma/vex-v5-localization</a>
+   project (LemLib odometry + MCL + EKF with four distance sensors) was
+   reviewed for field lessons; no code was copied. Its conclusions shaped the
+   defaults: keep heading on the IMU rather than the walls, commit
+   corrections while stopped, and gate aggressively. Its EKF fuses the
+   particle filter's pose instead of the ranges, so the per-ray model below
+   is Odyssey's own.</li>
+</ol>
+<h2 id="the-filter">The filter<a class="headerlink" href="#the-filter" title="Permanent link">&para;</a></h2>
+<p>Configuration angles are degrees, like the rest of the public API. The
+filter converts them once, and all of its math uses inches and standard math
+radians (<code>ekf::Filter::pose()</code> and the covariance are in radians too).</p>
+<h3 id="state">State<a class="headerlink" href="#state" title="Permanent link">&para;</a></h3>
+<div class="arithmatex">\[\mathbf{x} = (x,\ y,\ \theta), \qquad P = \operatorname{cov}(\mathbf{x})\ (3\times3)\]</div>
+<p><code>resetLocalization()</code> (called by <code>Chassis::setPose</code>) sets <span class="arithmatex">\(\mathbf{x}\)</span> to
+the odometry pose and <span class="arithmatex">\(P\)</span> to the configured initial sigmas.</p>
+<h3 id="prediction">Prediction<a class="headerlink" href="#prediction" title="Permanent link">&para;</a></h3>
+<p>Each update takes the odometry motion since the previous one as a relative
+pose <span class="arithmatex">\((f, r, \Delta\theta)\)</span>: the displacement along the robot's forward and
+rightward axes <em>at the start of the step</em>, and the heading change
+(<code>mcl::deltaBetween</code>). Composing it at the starting heading is exact, however
+much the robot turned during the step:</p>
+<div class="arithmatex">\[x' = x + f\cos\theta + r\sin\theta, \qquad
+y' = y + f\sin\theta - r\cos\theta, \qquad
+\theta' = \theta + \Delta\theta\]</div>
+<p>A heading error swings the whole displacement, which is what the Jacobian
+captures:</p>
+<div class="arithmatex">\[F = \begin{pmatrix} 1 &amp; 0 &amp; -\Delta y \\ 0 &amp; 1 &amp; \Delta x \\ 0 &amp; 0 &amp; 1 \end{pmatrix},
+\qquad P' = F P F^\top + Q\]</div>
+<p><span class="arithmatex">\(Q\)</span> grows with motion (the same four-term model as MCL, with tighter
+defaults) plus a random walk proportional to elapsed time, so a parked
+robot's uncertainty never collapses to zero and a bump can still be
+accepted.</p>
+<h3 id="measurement-model">Measurement model<a class="headerlink" href="#measurement-model" title="Permanent link">&para;</a></h3>
+<p>A sensor at robot-frame offset <span class="arithmatex">\((o_x, o_y)\)</span> (right, forward) with math-frame
+yaw offset <span class="arithmatex">\(\psi\)</span> (counterclockwise radians, which is the configured <code>yawDegrees</code>
+negated and converted: a sensor at <code>yawDegrees = 90</code> has <span class="arithmatex">\(\psi = -\pi/2\)</span>) has its ray origin <span class="arithmatex">\(\mathbf{o}\)</span> and unit direction <span class="arithmatex">\(\mathbf{d}\)</span>:</p>
+<div class="arithmatex">\[\mathbf{o} = \begin{pmatrix} x + o_y\cos\theta + o_x\sin\theta \\ y + o_y\sin\theta - o_x\cos\theta \end{pmatrix},
+\qquad \mathbf{d} = \begin{pmatrix}\cos(\theta+\psi) \\ \sin(\theta+\psi)\end{pmatrix}\]</div>
+<p>The raycast finds the nearest wall. With that wall written as
+<span class="arithmatex">\(\mathbf{n}\cdot\mathbf{q} = c\)</span>, the expected range is</p>
+<div class="arithmatex">\[h(\mathbf{x}) = \frac{c - \mathbf{n}\cdot\mathbf{o}}{\mathbf{n}\cdot\mathbf{d}}\]</div>
+<p>and differentiating gives the Jacobian exactly, with no numerical
+differencing:</p>
+<div class="arithmatex">\[\frac{\partial h}{\partial x} = -\frac{n_x}{\mathbf{n}\cdot\mathbf{d}}, \qquad
+\frac{\partial h}{\partial y} = -\frac{n_y}{\mathbf{n}\cdot\mathbf{d}}, \qquad
+\frac{\partial h}{\partial \theta} = -\frac{\mathbf{n}\cdot\partial_\theta\mathbf{o} + h\,\mathbf{n}\cdot\partial_\theta\mathbf{d}}{\mathbf{n}\cdot\mathbf{d}}\]</div>
+<p><code>tests/ekf_tests.cpp</code> checks these against finite differences of the raycast.</p>
+<h3 id="measurement-noise">Measurement noise<a class="headerlink" href="#measurement-noise" title="Permanent link">&para;</a></h3>
+<div class="arithmatex">\[R = \max(\sigma_{min},\ k\,h)^2 + (\dot h\,\tau)^2\]</div>
+<p>The first term is the sensor's accuracy. The second accounts for latency:
+while the range is changing at <span class="arithmatex">\(\dot h\)</span> (from the odometry velocity
+projected through the Jacobian), a reading describes where the wall was
+<span class="arithmatex">\(\tau\)</span> seconds ago. Driving straight at a wall makes that reading count far
+less; sliding along the wall does not.</p>
+<h3 id="gating">Gating<a class="headerlink" href="#gating" title="Permanent link">&para;</a></h3>
+<p>A reading is used only if every check passes, in this order:</p>
+<ol>
+<li><strong>Hardware checks</strong> shared with MCL: valid sensor, finite range inside
+   its limits, enough confidence beyond 200 mm.</li>
+<li><strong>The ray hits a wall within the sensor's range.</strong></li>
+<li><strong>Incidence:</strong> the ray meets the wall within <code>maximumIncidenceAngleDegrees</code>
+   (45°) of perpendicular. Oblique returns are unreliable and very sensitive
+   to heading.</li>
+<li><strong>Corners:</strong> the hit is at least <code>cornerMargin</code> (3") from the end of the
+   wall, where a small pose error would change which wall is hit. Collinear
+   segments that meet end to end count as one wall, so a wall split into
+   tile-length pieces has no dead zones at the joins; a segment meeting the
+   wall at an angle still marks a corner. A feature narrower than
+   2 × <code>cornerMargin</code> is never fused, because a small pose error moves the
+   ray off it entirely.</li>
+<li><strong>Residual:</strong> <span class="arithmatex">\(|z - h| \le\)</span> <code>maximumResidual</code> (12").</li>
+<li><strong>Innovation:</strong> <span class="arithmatex">\(\nu^2 / S \le\)</span> <code>innovationGate</code>, with
+   <span class="arithmatex">\(S = HPH^\top + R\)</span>. The default 6.63 rejects 1% of good readings and
+   nearly everything that is not a wall, such as a robot parked in the beam.</li>
+</ol>
+<h3 id="update">Update<a class="headerlink" href="#update" title="Permanent link">&para;</a></h3>
+<p>For each accepted reading, in turn:</p>
+<div class="arithmatex">\[K = P H^\top / S, \qquad \mathbf{x} \leftarrow \mathbf{x} + K\nu, \qquad
+P \leftarrow (I - KH)P(I - KH)^\top + K R K^\top\]</div>
+<h3 id="heading-policy">Heading policy<a class="headerlink" href="#heading-policy" title="Permanent link">&para;</a></h3>
+<p>The IMU heading is usually better than walls can resolve: a sensor
+mounted a degree off, or a wall that is not quite square, would bias it. By
+default (<code>correctHeading = false</code>) the heading row of <span class="arithmatex">\(K\)</span> is zeroed. Heading
+stays in the state and in <span class="arithmatex">\(P\)</span>, so its uncertainty still widens <span class="arithmatex">\(S\)</span> and
+down-weights oblique or far readings; only its value is left to odometry.
+Because the Joseph form holds for any gain, <span class="arithmatex">\(P\)</span> stays exact.</p>
+<p>Since nothing shrinks it in this mode, heading uncertainty grows with turning
+and time, as an IMU's real error does: past 7° after about 2.6 minutes
+of nonstop 3 rad/s turning. That growth correctly widens <span class="arithmatex">\(S\)</span> and the position
+covariance, but the heading itself never changes, so the angular-spread
+correction gate (<code>correction.maximumSigmaThetaDegrees</code>) applies only when
+<code>correctHeading</code> is on. The position-spread gates still guard every
+correction.</p>
+<h3 id="re-acquisition-after-a-collision">Re-acquisition after a collision<a class="headerlink" href="#re-acquisition-after-a-collision" title="Permanent link">&para;</a></h3>
+<p>A hard shove can move the robot further than the gates allow while <span class="arithmatex">\(P\)</span> is
+small, and then every reading on the shifted axis would be rejected. Widening
+<span class="arithmatex">\(P\)</span> alone cannot help once the error exceeds <code>maximumResidual</code>, because that
+limit is fixed. Obstacles only ever make a reading <em>shorter</em>, so a long
+reading is the sign that the estimate, not the world, is wrong, and a real
+shift looks like a specific pattern: two facing sensors (on opposite walls)
+gated together, one reading long and one short, by the same amount.</p>
+<p>If that pair is seen for <code>recoverySteps</code> updates in a row, the filter moves
+the estimate by the shift the pair implies (a least-squares fit when several
+pairs disagree in direction, such as two axes at once) and adds the initial
+uncertainty back to <span class="arithmatex">\(P\)</span>, and the walls pull it in from there. Heading is
+never moved. A pair has to be consistent to count: the two gradients must
+point within 20° of opposite, and the shifts they imply must agree within 2
+measurement sigmas of their combined range noise. A looser tolerance would
+let unrelated readings pass at long range (3 sigma is 8.5 in with both walls
+40 in away), such as one sensor seeing over a low element while a partner
+robot blocks the other.</p>
+<p>The shift also has to be steady, and each direction (within 20°, either way
+round) is judged on its own. Pairs along it must be seen on every one of the
+<code>recoverySteps</code> updates, including the last, and agree with each other within
+what noise explains (2 sigma of the difference of two such distances); a pair
+that disagrees, or an update with pairs but none along it, starts that
+direction's count again. So a partner robot driving about never accumulates,
+and neither does a robot crossing a beam for fewer than <code>recoverySteps</code>
+updates. An update with no pair at all and nothing fused (whatever it read:
+gated, blocked or out of range) says nothing against any direction: it counts toward the window
+without breaking a direction's count, so a pair that shows only on alternate
+updates still recovers. A pair on the other axis that comes and goes (a
+reading near its gate, a sensor leaving its range) doesn't disturb a
+direction that is counting. Once a direction makes the count, the
+estimate jumps by the least-squares shift over every pair of every direction
+that made it, which also averages out range noise; a direction still short of
+it waits for the next re-acquisition. Each pair counts only what fusions
+haven't corrected since its own update, so another wall that pulls the
+estimate part of the way during the window isn't applied twice, while
+driving (which moves the robot and the estimate alike) leaves the shift as
+it was.</p>
+<p>So an obstacle beside one sensor, or two unrelated readings on different
+axes, never moves the estimate, however long it lasts, and neither does a
+robot passing quickly through a beam. The steady-shift check alone can't
+reject a partner robot that stands still or creeps in front of one sensor
+while the facing sensor reads long, say over a low element: that changes no
+faster than a real shift.</p>
+<p>The filter catches that case by remembering what each sensor reads off the
+map. While a fused reading along the same direction (within 20°, either way
+round) confirms the estimate, a sensor whose readings stay off the map by
+the same amount for <code>recoverySteps</code> updates, at least gate-sized (about 2.6
+sigma) on average, has an <em>anomaly</em>: something the map lacks, a robot in
+front of it or a low element it sees over. A reading within noise of it (3
+sigma of the difference of two readings) says nothing about the estimate. It
+is gated rather than fused (telemetry shows <code>RESIDUAL_GATE</code>), so a partner
+robot or a low element doesn't pull the estimate either, and a long one never
+makes a facing pair. So a long reading that was there first, with the facing
+wall agreeing, can't pair with a robot that turns up in front of the facing
+sensor later, however long it stays or however slowly it creeps. A sensor
+forgets its anomaly when a reading clearly away from it fuses, or after
+<code>recoverySteps</code> updates of reading nearer the map than it (or not at all),
+so one that sees the wall again fuses within about <code>recoverySteps</code> updates.</p>
+<p>Only a known <em>long</em> reading is excluded from pairs. A short one may be a
+robot the sensor knew that has since shoved this one and left, and the long
+reading facing it then has nothing to explain it, so that collision still
+recovers. The flip side is the one case still unprotected: a long reading
+that appears while the facing sensor is <em>already</em> blocked, or on the same
+update, looks exactly like a collision during a standoff, and can still
+trigger a false jump after <code>recoverySteps</code> updates. A sensor whose readings
+average inside the gate (a mounting offset a little off) isn't treated as
+blocked, and keeps being fused.</p>
+<div class="admonition warning">
+<p class="admonition-title">Map only what the sensors see</p>
+<p>The re-acquisition above assumes obstacles only ever shorten readings. Put
+only surfaces the distance sensors actually see at their mounting height
+in the map: a low element they can see over makes readings <em>longer</em> than
+the map predicts, which looks like a shifted robot. Learned anomalies
+only cover a long reading that holds while the facing wall agrees, and
+one off by less than the gate is still fused and pulls the estimate.</p>
+</div>
+<p>Two other cases do not move the estimate. A long reading gated within
+<code>maximumResidual</code> while <em>nothing</em> fused only widens <span class="arithmatex">\(P\)</span>, since there is no
+second wall to measure a shift against. A window that runs <code>recoverySteps</code>
+updates with no direction ready, such as pairs that a partner robot keeps
+making disagree, also only widens <span class="arithmatex">\(P\)</span> rather than staying tight for good; a
+direction still counting carries on and can still make the jump. A lone
+long reading while the other walls agree, such as a person standing just
+outside the field, counts for nothing.</p>
+<div class="admonition note">
+<p class="admonition-title">CORRECTION mode only follows recoveries up to 8 in</p>
+<p>The localization service compares the filter's estimate with the pose it
+is currently driving (raw odometry plus the correction in force) and
+rejects the update, as <code>EXCESSIVE_TRANSLATION_CORRECTION</code>, when they are
+further apart than <code>correction.maximumTranslationCorrection</code> (default
+8 in). The existing correction stays in force. So after a 14 in collision
+the filter re-acquires, <code>getLocalizedPose</code> and <code>SHADOW</code> mode show the
+recovered estimate, but in <code>CORRECTION</code> mode the driving pose stays on
+the wrong odometry. This is the service's safety gate, not a filter
+limit; raise it if collisions bigger than that should be corrected
+automatically.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Needs two facing sensors in range</p>
+<p>Without a pair of facing sensors that can both see their walls from the
+true position, a shift beyond <code>maximumResidual</code> cannot be recovered
+automatically. Call <code>setPose</code> or <code>resetLocalization</code> instead.</p>
+</div>
+<h3 id="numerical-safety">Numerical safety<a class="headerlink" href="#numerical-safety" title="Permanent link">&para;</a></h3>
+<p><span class="arithmatex">\(P\)</span> is symmetrized after every operation and its variances are floored. If
+the state or covariance ever becomes non-finite, the filter keeps the
+odometry prediction and restarts its uncertainty rather than let NaN reach
+the driving pose.</p>
+<h2 id="defaults">Defaults<a class="headerlink" href="#defaults" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th style="text-align: right;">Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>initialSigmaX</code> / <code>Y</code> / <code>Theta</code></td>
+<td style="text-align: right;">1.0 / 1.0 / 2</td>
+<td>in, in, degrees at <code>setPose</code></td>
+</tr>
+<tr>
+<td><code>motionNoise</code></td>
+<td style="text-align: right;">0.02, 0.000873, 0.01, 0.0286</td>
+<td>per in, in per degree, per degree, degrees per in</td>
+</tr>
+<tr>
+<td><code>positionRandomWalk</code></td>
+<td style="text-align: right;">0.2</td>
+<td>in per √s, even when stopped</td>
+</tr>
+<tr>
+<td><code>headingRandomWalkDegrees</code></td>
+<td style="text-align: right;">0.115</td>
+<td>degrees per √s</td>
+</tr>
+<tr>
+<td><code>rangeSigmaMinimum</code></td>
+<td style="text-align: right;">0.6</td>
+<td>in (V5: ±15 mm below 200 mm)</td>
+</tr>
+<tr>
+<td><code>rangeSigmaFraction</code></td>
+<td style="text-align: right;">0.05</td>
+<td>of range (V5: 5% above 200 mm)</td>
+</tr>
+<tr>
+<td><code>rangeLatency</code></td>
+<td style="text-align: right;">0.05</td>
+<td>s of sensor latency</td>
+</tr>
+<tr>
+<td><code>innovationGate</code></td>
+<td style="text-align: right;">6.63</td>
+<td>99% chi-square, one degree of freedom</td>
+</tr>
+<tr>
+<td><code>maximumResidual</code></td>
+<td style="text-align: right;">12</td>
+<td>in</td>
+</tr>
+<tr>
+<td><code>maximumIncidenceAngleDegrees</code></td>
+<td style="text-align: right;">45</td>
+<td>degrees</td>
+</tr>
+<tr>
+<td><code>cornerMargin</code></td>
+<td style="text-align: right;">3</td>
+<td>in</td>
+</tr>
+<tr>
+<td><code>recoverySteps</code></td>
+<td style="text-align: right;">5</td>
+<td>updates of a steady, consistent facing pair; 0 disables re-acquisition</td>
+</tr>
+<tr>
+<td><code>correctHeading</code></td>
+<td style="text-align: right;">false</td>
+<td>walls correct position only</td>
+</tr>
+</tbody>
+</table>
+<p>The range noise comes straight from the sensor's specification, which is
+conservative: it makes the filter lean on odometry and remove drift over
+seconds rather than instantly. Once you have logged your own sensors against
+a measured wall, lowering <code>rangeSigmaFraction</code> tightens tracking. Raising
+<code>positionRandomWalk</code> lets the filter follow unmodeled pushes faster, at the
+cost of a jumpier estimate while parked.</p>
+<p>In the host test of 20 seconds of looping with 3% odometry scale error,
+unseen sideways slip, and a steady shove across the field, raw odometry
+drifts about 16" while the filter's error stays around 1.5" RMS.</p>
+<h2 id="tests">Tests<a class="headerlink" href="#tests" title="Permanent link">&para;</a></h2>
+<p>The core has no PROS dependency. <code>make -C tests test</code> runs it on a computer:
+Jacobian against finite differences, exact prediction through combined turns
+and drives, convergence, tracking through odometry drift, every gate
+(including corners on split walls and T junctions), both heading policies, latency weighting, re-acquisition (shifts beyond the
+gate, both axes, a turned robot, and the false-alarm cases), and covariance health over a long noisy run.</p>
+<div class="odyssey-next">
+<p><strong>Ready to wire it up?</strong><br>The localization API covers configuration, modes, and telemetry.</p>
+<p><a href="../../api/localization/">Open the Localization API →</a></p>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../monte-carlo-localization/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Monte Carlo Localization">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Monte Carlo Localization
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../../api/chassis/" class="md-footer__link md-footer__link--next" aria-label="Next: Chassis">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Chassis
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 Jonah Chang · MIT License
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+    <a href="https://github.com/jonahchang207/odyssey" target="_blank" rel="noopener" title="Odyssey on GitHub" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.instant", "navigation.tracking", "navigation.tabs", "navigation.tabs.sticky", "navigation.sections", "navigation.top", "navigation.footer", "toc.follow", "search.suggest", "search.highlight", "content.code.copy", "content.code.annotate", "content.tabs.link"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js"></script>
+      
+    
+  </body>
+</html>
