@@ -54,7 +54,12 @@ so existing configurations keep their behavior.
     | `CorrectionConfig::maximumHeadingStep` | `maximumHeadingStepDegrees` |
     | `LocalizationConfig::maximumOdometryRotationDelta` | `maximumOdometryRotationDeltaDegrees` |
     | `LocalizationStatus::sigmaTheta` | `sigmaThetaDegrees` |
-    | `LocalizationStatus::odometryToLocalizedHeading` | `odometryToLocalizedHeadingDegrees` |
+    | `LocalizationStatus::odometryToLocalizedHeading` | `odometryToLocalizedHeadingDegrees` (clockwise positive: negate as for `yaw`) |
+
+    The poses in `LocalizationStatus` (`odometryPose`, `localizedPose`,
+    `outputPose`) keep their names but now report heading in compass degrees,
+    like `getPose()`; 0.2.x reported math radians (0 = +x, counterclockwise).
+    Code that reads their `theta` must be updated by hand.
 
 ## Lifecycle and pose selection
 
