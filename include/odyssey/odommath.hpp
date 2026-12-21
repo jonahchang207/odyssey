@@ -106,6 +106,18 @@ class MotorTravel {
         float update(const std::vector<float>& distances);
 
         /**
+         * @brief Whether a motor was readable on the previous update() call
+         *
+         * A motor that is not readable now but reads finite next call is
+         * "returning": it only sets a new baseline.
+         *
+         * @param motor index into the vector passed to update()
+         * @return false for an index the last call didn't have, or after
+         *         reset()
+         */
+        bool wasReadable(std::size_t motor) const;
+
+        /**
          * @brief Set the total to 0 and forget every baseline
          */
         void reset();

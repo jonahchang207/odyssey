@@ -86,9 +86,10 @@ class TrackingWheel {
          *
          * For drive motors this averages each motor's change since the last
          * call (see MotorTravel), so a motor that drops out or reconnects
-         * with a restarted encoder can't make the distance jump. Its encoder
-         * units are set again when it comes back, and it rejoins the average
-         * one call later.
+         * with a restarted encoder can't make the distance jump. A motor that
+         * comes back is checked for the right encoder units: if they were
+         * lost they are set again and the motor rejoins the average one call
+         * later, otherwise it rejoins right away.
          *
          * @return NaN if the sensor can't be read (e.g. it is unplugged).
          *         For drive motors, NaN only if no motor can be read
@@ -113,10 +114,9 @@ class TrackingWheel {
         const float gearRatio;
         const float rpm = 0;
 
-        // MOTOR type: accumulates per-motor changes, and which motors were
-        // readable on the last call
+        // MOTOR type: accumulates per-motor changes and remembers which
+        // motors were readable on the last call
         MotorTravel motorTravel;
-        std::vector<bool> motorReadable;
 };
 
 } // namespace odyssey

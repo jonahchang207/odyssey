@@ -73,22 +73,20 @@ float TrackingWheel::getDistanceTraveled() {
             const std::vector<double> positions = motors->get_position_all();
             const std::vector<pros::v5::MotorGears> gearsets = motors->get_gearing_all();
             std::vector<float> distances(positions.size(), READ_FAILED);
-            motorReadable.resize(positions.size(), false);
             for (size_t i = 0; i < positions.size(); i++) {
                 // a PROS_ERR_F position or an invalid gearset is a failed read
                 const bool readable = std::isfinite(positions.at(i)) && i < gearsets.size() &&
                                       gearsets.at(i) != pros::v5::MotorGears::invalid;
-                if (!readable) {
-                    motorReadable.at(i) = false;
-                    continue;
-                }
-                if (!motorReadable.at(i)) {
+                if (!readable) continue;
+                const auto motor = static_cast<std::uint8_t>(i);
+                if (!motorTravel.wasReadable(i) &&
+                    motors->get_encoder_units(motor) != pros::v5::MotorUnits::rotations) {
                     // a motor that lost power may have forgotten the units
                     // set in the constructor. Fix them and skip this tick, so
-                    // its baseline is taken in the right units
-                    motors->set_encoder_units(pros::v5::MotorUnits::rotations,
-                                              static_cast<std::uint8_t>(i));
-                    motorReadable.at(i) = true;
+                    // its baseline is taken in the right units. With the
+                    // right units a returning motor is used right away: it
+                    // only sets its baseline
+                    motors->set_encoder_units(pros::v5::MotorUnits::rotations, motor);
                     continue;
                 }
                 float cartridgeRpm;

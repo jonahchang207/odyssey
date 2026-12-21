@@ -69,6 +69,10 @@ float MotorTravel::update(const std::vector<float>& distances) {
     return anyReadable ? total : std::numeric_limits<float>::quiet_NaN();
 }
 
+bool MotorTravel::wasReadable(std::size_t motor) const {
+    return motor < valid.size() && valid[motor];
+}
+
 void MotorTravel::reset() {
     total = 0;
     baselines.clear();

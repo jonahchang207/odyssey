@@ -294,8 +294,8 @@ void testMotorTravelUnitReversion() {
     // a motor that returns reporting 360x too large (default degree units)
     // is harmless while it only re-baselines, but if the scale changes
     // between its first and second good read the error leaks into the
-    // average. This is why TrackingWheel discards a returning motor's first
-    // tick and fixes its units before the baseline is taken
+    // average. This is why TrackingWheel skips a returning motor whose units
+    // were lost, and fixes them before the baseline is taken
     odyssey::MotorTravel travel;
     travel.update({0, 0});
     near(travel.update({1, 1}), 1, 1e-6, "baseline travel");
@@ -304,6 +304,23 @@ void testMotorTravelUnitReversion() {
     near(travel.update({3, 361}), 3, 1e-6, "same-scale deltas average normally");
     near(travel.update({4, 2}), 3 + (1 + (2 - 361)) / 2.0, 1e-3,
          "a scale change after re-baseline does leak through");
+}
+
+void testMotorTravelWasReadable() {
+    odyssey::MotorTravel travel;
+    check(!travel.wasReadable(0), "nothing is readable before the first call");
+    travel.update({0, kNaNf, 3});
+    check(travel.wasReadable(0), "a finite motor was readable");
+    check(!travel.wasReadable(1), "a NaN motor was not readable");
+    check(travel.wasReadable(2), "another finite motor was readable");
+    check(!travel.wasReadable(3), "an unknown index is not readable");
+    travel.update({1, 1, kNaNf});
+    check(travel.wasReadable(1), "a motor that returned is readable again");
+    check(!travel.wasReadable(2), "a motor that dropped out is not readable");
+    travel.update({1});
+    check(!travel.wasReadable(1), "a motor past the end of a shrunk vector is not readable");
+    travel.reset();
+    check(!travel.wasReadable(0), "reset forgets which motors were readable");
 }
 
 void testMotorTravelResizeAndReset() {
@@ -590,6 +607,7 @@ int main() {
     testMotorTravelFullOutage();
     testMotorTravelUnitReversion();
     testMotorTravelResizeAndReset();
+    testMotorTravelWasReadable();
     testImuHeadingShortGap();
     testImuHeadingLongGap();
     testImuHeadingResetDuringShortGap();
