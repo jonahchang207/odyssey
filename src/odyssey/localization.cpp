@@ -223,6 +223,22 @@ void initializeAtOdometry(const OdometryState &state) {
     stableUpdateCount = 0;
 }
 
+/**
+ * The status of a service that has no estimate yet: every pose is raw
+ * odometry. Reads the service's config, so the caller holds serviceMutex;
+ * publish the result under statusMutex.
+ */
+LocalizationStatus idleStatus(const Pose &odometryPose) {
+    LocalizationStatus idle;
+    idle.mode = activeMode.load();
+    idle.estimator = serviceConfig.estimator;
+    idle.odometryPose = odometryPose;
+    idle.localizedPose = odometryPose;
+    idle.outputPose = odometryPose;
+    idle.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
+    return idle;
+}
+
 void localizationUpdate() {
     const std::uint64_t startedUs = pros::micros();
     serviceMutex.take(TIMEOUT_MAX);
@@ -415,16 +431,11 @@ bool startLocalization() {
     if (particleFilter != nullptr && serviceConfig.filter.randomSeed == 0)
         particleFilter->setSeed(pros::millis() ^ 0x9e3779b9U);
     initializeAtOdometry(odometry);
-    statusMutex.take(TIMEOUT_MAX);
-    latestStatus = {};
-    latestStatus.mode = activeMode.load();
-    latestStatus.estimator = serviceConfig.estimator;
-    latestStatus.odometryPose = odometry.pose;
-    latestStatus.localizedPose = odometry.pose;
-    latestStatus.outputPose = odometry.pose;
-    latestStatus.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
+    LocalizationStatus idle = idleStatus(odometry.pose);
     if (serviceConfig.telemetryEnabled)
-        latestStatus.sensors.resize(serviceConfig.distanceSensors.size());
+        idle.sensors.resize(serviceConfig.distanceSensors.size());
+    statusMutex.take(TIMEOUT_MAX);
+    latestStatus = std::move(idle);
     statusMutex.give();
     totalExecutionTimeUs = 0;
     executionCount = 0;
@@ -442,16 +453,11 @@ void stopLocalization() {
     serviceMutex.take(TIMEOUT_MAX);
     running.store(false);
     const Pose odometry = getOdometryState().pose;
-    statusMutex.take(TIMEOUT_MAX);
     // report a stopped service, not the last live update
-    latestStatus = {};
-    latestStatus.mode = activeMode.load();
-    latestStatus.estimator = serviceConfig.estimator;
-    latestStatus.odometryPose = odometry;
-    latestStatus.localizedPose = odometry;
-    latestStatus.outputPose = odometry;
-    latestStatus.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
-    latestStatus.correctionRejection = CorrectionRejection::DISABLED;
+    LocalizationStatus idle = idleStatus(odometry);
+    idle.correctionRejection = CorrectionRejection::DISABLED;
+    statusMutex.take(TIMEOUT_MAX);
+    latestStatus = std::move(idle);
     statusMutex.give();
     serviceMutex.give();
 }
