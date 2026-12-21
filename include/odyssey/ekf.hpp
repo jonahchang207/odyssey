@@ -70,11 +70,17 @@ struct Config {
      * Updates in a row with a pair of facing sensors (on opposite walls)
      * gated with one reading longer and one shorter than expected, both
      * implying the same shift of the robot, before the filter re-acquires.
-     * It then moves the estimate by that shift (least squares over every such
-     * pair) and widens its uncertainty by the initial sigmas. Obstacles only
-     * ever shorten readings, so a facing long and short pair that agree on
-     * the shift mean the estimate itself is off, e.g. after a collision. The
-     * jump is not limited by maximumResidual, and heading is never moved.
+     * The two must agree within 2 sigma of their combined range noise, and
+     * the shift must stay steady over the whole window: if it moves by more
+     * than noise explains (a partner robot driving about), counting starts
+     * again. It then moves the estimate by the mean shift over the window
+     * (least squares over every such pair) and widens its uncertainty by the
+     * initial sigmas. Obstacles only ever shorten readings, so a facing long
+     * and short pair that agree on the shift mean the estimate itself is off,
+     * e.g. after a collision. This relies on the map holding only surfaces
+     * the sensors see at their mounting height: a low element they can see
+     * over makes readings longer than the map predicts. The jump is not
+     * limited by maximumResidual, and heading is never moved.
      *
      * A long reading gated within maximumResidual while nothing at all fused
      * also counts, but only widens the uncertainty. Without a pair of facing
@@ -184,6 +190,10 @@ class Filter {
     std::vector<mcl::Observation> gated_;
     /** consecutive steps with evidence the estimate is off (see recoverySteps) */
     std::size_t longGatedSteps_ = 0;
+    /** steps in the current window that found a facing pair, and the sum of their shifts */
+    std::size_t shiftSteps_ = 0;
+    double shiftSumX_ = 0;
+    double shiftSumY_ = 0;
 
     /** how a reading compares with the map at the current state */
     struct Screening {
@@ -201,10 +211,11 @@ class Filter {
     void predict(const mcl::OdometryDelta &delta, float dtSeconds);
     /**
      * The shift of the estimate that explains the gated readings of facing
-     * sensors, or false if no long and short pair agree on one.
+     * sensors, or false if no long and short pair agree on one. `stability`
+     * is how far another step's shift may differ from this one by noise alone.
      */
-    static bool facingShift(const std::vector<GatedReading> &gated, double &shiftX,
-                            double &shiftY);
+    static bool facingShift(const std::vector<GatedReading> &gated, double &shiftX, double &shiftY,
+                            double &stability);
     /** Run every gate on a reading at the current state and covariance. */
     Screening screen(const mcl::Observation &observation) const;
     /**

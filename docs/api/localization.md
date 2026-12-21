@@ -96,9 +96,12 @@ Device pointers are non-owning and must remain alive while localization runs.
 
 `mcl::FieldModel::rectangle(minX, maxX, minY, maxY)` creates the four inside-wall
 segments. Additional static `mcl::Segment` values may be appended. Do not add
-movable game objects to the map. The Kalman estimator treats collinear segments
-that meet end to end as one wall and ignores features narrower than
-2 × `cornerMargin`.
+movable game objects to the map, and map only surfaces the distance sensors
+actually see at their mounting height: a low element they can see over makes
+readings longer than the map predicts, and the Kalman estimator's
+re-acquisition reads that as a shifted robot. The Kalman estimator treats
+collinear segments that meet end to end as one wall and ignores features
+narrower than 2 × `cornerMargin`.
 
 See [Monte Carlo localization](../explanation/monte-carlo-localization.md) for
 the complete configuration example, defaults, conventions, tuning, telemetry,

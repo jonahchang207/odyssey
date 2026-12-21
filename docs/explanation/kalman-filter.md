@@ -248,9 +248,26 @@ the estimate by the shift the pair implies (a least-squares fit when several
 pairs disagree in direction, such as two axes at once) and adds the initial
 uncertainty back to $P$, and the walls pull it in from there. Heading is
 never moved. A pair has to be consistent to count: the two gradients must
-point within 20° of opposite, and the shifts they imply must agree within 3
-measurement sigmas. So an obstacle beside one sensor, or two unrelated
-readings on different axes, never moves the estimate, however long it lasts.
+point within 20° of opposite, and the shifts they imply must agree within 2
+measurement sigmas of their combined range noise. A looser tolerance would
+let unrelated readings pass at long range (3 sigma is 8.5 in with both walls
+40 in away), such as one sensor seeing over a low element while a partner
+robot blocks the other.
+
+The shift also has to be steady. The filter keeps the shifts of the steps in
+the window; if a step's shift differs from their mean by more than noise
+explains (2 sigma of the difference of two such shifts), the window starts
+over, so a partner robot driving about never accumulates. When the window
+completes, the estimate jumps by the mean shift over the window rather than
+the last step's, which also averages out range noise. So an obstacle beside
+one sensor, or two unrelated readings on different axes, or a moving robot,
+never moves the estimate, however long it lasts.
+
+!!! warning "Map only what the sensors see"
+    The re-acquisition above assumes obstacles only ever shorten readings. Put
+    only surfaces the distance sensors actually see at their mounting height
+    in the map: a low element they can see over makes readings *longer* than
+    the map predicts, which looks like a shifted robot.
 
 Two other cases do not move the estimate. A long reading gated within
 `maximumResidual` while *nothing* fused only widens $P$, since there is no
@@ -285,7 +302,7 @@ the driving pose.
 | `maximumResidual` | 12 | in |
 | `maximumIncidenceAngle` | 45 | degrees |
 | `cornerMargin` | 3 | in |
-| `recoverySteps` | 5 | updates of a consistent facing pair; 0 disables re-acquisition |
+| `recoverySteps` | 5 | updates of a steady, consistent facing pair; 0 disables re-acquisition |
 | `correctHeading` | false | walls correct position only |
 
 The range noise comes straight from the sensor's specification, which is

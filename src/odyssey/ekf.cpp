@@ -14,7 +14,9 @@ constexpr double kMinimumVelocityDt = 1.0e-3;
 /** gated readings face each other if their position gradients are within 20 degrees of opposite */
 constexpr double kFacingCosine = 0.9396926207859084; // cos(20 degrees)
 /** facing readings agree on a shift if their estimates differ by under this many sigmas */
-constexpr double kShiftAgreementSigmas = 3.0;
+constexpr double kShiftAgreementSigmas = 2.0;
+/** sqrt(1/2): two shifts, each the mean of two readings, differ with sigma hypot(a, b) times this */
+constexpr double kShiftDifferenceScale = 0.7071067811865476;
 /** the shift's normal matrix counts as singular below this fraction of trace^2 (pairs under ~11 degrees apart) */
 constexpr double kSingularFraction = 1.0e-2;
 
@@ -241,6 +243,9 @@ void Filter::initialize(const Pose &mean) {
     velocity_ = {};
     results_.clear();
     longGatedSteps_ = 0;
+    shiftSteps_ = 0;
+    shiftSumX_ = 0;
+    shiftSumY_ = 0;
 }
 
 void Filter::predict(const mcl::OdometryDelta &delta, float dtSeconds) {
@@ -395,7 +400,8 @@ std::vector<Filter::GatedReading> Filter::gatedReadings() const {
     return readings;
 }
 
-bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX, double &shiftY) {
+bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX, double &shiftY,
+                         double &stability) {
     // A shift d of the estimate changes a reading's expected range by g . d,
     // and the truth is where expected + g . d = measured, so g . d = residual.
     // A long reading A and a short reading B on facing walls are consistent
@@ -409,6 +415,7 @@ bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX,
     double bX = 0;
     double bY = 0;
     std::size_t pairs = 0;
+    stability = 0;
     for (const GatedReading &a : gated) {
         const double lengthA = std::hypot(a.gradientX, a.gradientY);
         if (a.residual <= 0 || lengthA <= 0)
@@ -423,9 +430,12 @@ bool Filter::facingShift(const std::vector<GatedReading> &gated, double &shiftX,
                 continue;
             const double distanceA = a.residual / lengthA;
             const double distanceB = -b.residual / lengthB;
-            if (std::fabs(distanceA - distanceB) >
-                kShiftAgreementSigmas * std::hypot(a.sigma, b.sigma))
+            const double pairSigma = std::hypot(a.sigma, b.sigma);
+            if (std::fabs(distanceA - distanceB) > kShiftAgreementSigmas * pairSigma)
                 continue;
+            // each pair's shift has sigma pairSigma / 2, so two steps' shifts
+            // differ by more than this only about 5% of the time by noise alone
+            stability = std::max(stability, kShiftAgreementSigmas * kShiftDifferenceScale * pairSigma);
             const double directionX = a.gradientX / lengthA;
             const double directionY = a.gradientY / lengthA;
             const double distance = 0.5 * (distanceA + distanceB);
@@ -497,21 +507,45 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // as a person standing just outside the field, counts for nothing.
     double shiftX = 0;
     double shiftY = 0;
-    const bool shifted = facingShift(gatedReadings(), shiftX, shiftY);
+    double stability = 0;
+    const bool shifted = facingShift(gatedReadings(), shiftX, shiftY, stability);
+    // the shift has to be one steady error: if it moves away from the mean
+    // of the window so far (a partner robot driving about), start counting again
+    if (shifted && shiftSteps_ > 0 &&
+        std::hypot(shiftX - shiftSumX_ / shiftSteps_, shiftY - shiftSumY_ / shiftSteps_) >
+            stability) {
+        longGatedSteps_ = 0;
+        shiftSteps_ = 0;
+        shiftSumX_ = 0;
+        shiftSumY_ = 0;
+    }
     bool gatedLong = false;
     for (const mcl::ObservationResult &result : results_)
         gatedLong = gatedLong || (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE &&
                                   result.residual > 0 &&
                                   result.residual <= config_.maximumResidual);
-    if (shifted || (gatedLong && status.fusedCount == 0))
+    if (shifted) {
+        shiftSteps_++;
+        shiftSumX_ += shiftX;
+        shiftSumY_ += shiftY;
+    }
+    if (shifted || (gatedLong && status.fusedCount == 0)) {
         longGatedSteps_++;
-    else
+    } else {
         longGatedSteps_ = 0;
+        shiftSteps_ = 0;
+        shiftSumX_ = 0;
+        shiftSumY_ = 0;
+    }
     if (config_.recoverySteps > 0 && longGatedSteps_ >= config_.recoverySteps) {
         if (shifted) {
-            state_.x += static_cast<float>(shiftX);
-            state_.y += static_cast<float>(shiftY);
+            // the mean over the window, which the stability check kept steady
+            state_.x += static_cast<float>(shiftSumX_ / shiftSteps_);
+            state_.y += static_cast<float>(shiftSumY_ / shiftSteps_);
         }
+        shiftSteps_ = 0;
+        shiftSumX_ = 0;
+        shiftSumY_ = 0;
         covariance_[0][0] += square(config_.initialSigmaX);
         covariance_[1][1] += square(config_.initialSigmaY);
         if (config_.correctHeading)

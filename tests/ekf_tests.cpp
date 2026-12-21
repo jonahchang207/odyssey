@@ -52,10 +52,11 @@ std::vector<SensorModel> fourSensors() {
 
 /** perfect readings of every sensor from a true pose, plus optional noise */
 std::vector<Observation> readingsAt(const Pose &truth, const std::vector<SensorModel> &sensors,
-                                    std::mt19937 *random = nullptr, float sigma = 0) {
+                                    std::mt19937 *random = nullptr, float sigma = 0,
+                                    const FieldModel &field = kField) {
     std::vector<Observation> readings;
     for (std::size_t i = 0; i < sensors.size(); i++) {
-        float range = expectedRange(truth, sensors[i], kField);
+        float range = expectedRange(truth, sensors[i], field);
         if (random != nullptr) {
             std::normal_distribution<float> noise(0, sigma);
             range += noise(*random);
@@ -690,6 +691,95 @@ void testRecoveryIgnoresUnrelatedReadings() {
     }
 }
 
+void testSteadyShiftWindow() {
+    const std::vector<SensorModel> sensors = fourSensors();
+    const Pose start(-7, 0, kPi / 2);
+    const Pose truth(7, 0, kPi / 2);
+
+    // the sensors' real noise (5% of range) must not restart the window
+    // every step: a 14 in shift still recovers
+    std::mt19937 random(7);
+    int recovered = 0;
+    int reacquisitions = 0;
+    ekf::Filter noisy = settledAt(ekf::Config{}, sensors, start);
+    for (int i = 1; i <= 200; i++) {
+        std::vector<Observation> readings = readingsAt(truth, sensors);
+        for (Observation &reading : readings) {
+            std::normal_distribution<float> noise(0, 0.05f * reading.range);
+            reading.range += noise(random);
+        }
+        reacquisitions += noisy.step({}, readings, 0.05f).reacquiring;
+        if (recovered == 0 && std::hypot(noisy.pose().x - truth.x, noisy.pose().y - truth.y) < 1.5)
+            recovered = i;
+    }
+    std::cout << "  noisy 14 in shift: recovered after " << recovered << " steps, " << reacquisitions
+              << " reacquisitions\n";
+    check(recovered > 0 && recovered <= 60, "a 14 in shift recovers through range noise");
+
+    // a second collision right after the first: the window must start clean
+    ekf::Filter twice = settledAt(ekf::Config{}, sensors, start);
+    for (int i = 0; i < 40; i++)
+        twice.step({}, readingsAt(truth, sensors), 0.05f);
+    near(twice.pose().x, truth.x, 1.0, "first of two shifts recovers");
+    const Pose second(-3, 0, kPi / 2);
+    for (int i = 0; i < 60; i++)
+        twice.step({}, readingsAt(second, sensors), 0.05f);
+    near(twice.pose().x, second.x, 1.0, "second shift recovers from a clean window");
+}
+
+void testFacingPairMustBeConsistent() {
+    // The reviewer's scenario: walls ~40 in away, one sensor reads 20 in long
+    // (it sees over a low element that is in the map) and the facing sensor
+    // reads 13 in short (a partner robot). 7 in apart is inside the 8.5 in
+    // that 3 sigma allowed at this range, but not the 5 in that 2 sigma does
+    const FieldModel box = FieldModel::rectangle(-40, 40, -40, 40);
+    const std::vector<SensorModel> sensors = fourSensors();
+    const Pose start(0, 0, kPi / 2);
+    ekf::Filter filter(ekf::Config{}, box, sensors);
+    filter.initialize(start);
+    int reacquisitions = 0;
+    double worstMove = 0;
+    for (int i = 0; i < 400; i++) {
+        std::vector<Observation> readings = readingsAt(start, sensors, nullptr, 0, box);
+        readings[3].range += 20;
+        readings[1].range -= 13;
+        reacquisitions += filter.step({}, readings, 0.05f).reacquiring;
+        worstMove = std::fmax(worstMove, std::hypot(filter.pose().x, filter.pose().y));
+        if (i == 0)
+            check(filter.observationResults()[1].rejection == ObservationRejection::RESIDUAL_GATE &&
+                      filter.observationResults()[3].rejection == ObservationRejection::RESIDUAL_GATE,
+                  "both facing readings are gated");
+    }
+    std::cout << "  +20 long, -13 short at 40 in: " << reacquisitions << " reacquisitions, worst move "
+              << worstMove << " in\n";
+    check(reacquisitions == 0, "unrelated long and short readings 40 in out do not re-acquire");
+    check(worstMove < 0.5, "unrelated long and short readings do not move the estimate (worst " +
+                               std::to_string(worstMove) + " in)");
+
+    // a partner robot that swings in and out of the right beam while the left
+    // reads long: each step has a pair the sensors' noise allows, but the shift
+    // they imply keeps changing, so it is not one steady error
+    std::vector<SensorModel> longSensors = sensors;
+    for (SensorModel &sensor : longSensors)
+        sensor.maximumRange = 120;
+    ekf::Filter swinging = settledAt(ekf::Config{}, longSensors, start);
+    reacquisitions = 0;
+    worstMove = 0;
+    for (int i = 0; i < 400; i++) {
+        std::vector<Observation> readings = readingsAt(start, longSensors);
+        readings[3].range += 22;
+        readings[1].range -= i % 2 == 0 ? 12.5f : 31.0f;
+        reacquisitions += swinging.step({}, readings, 0.05f).reacquiring;
+        worstMove = std::fmax(worstMove, std::hypot(swinging.pose().x - start.x,
+                                                    swinging.pose().y - start.y));
+    }
+    std::cout << "  swinging short reading: " << reacquisitions << " reacquisitions, worst move "
+              << worstMove << " in\n";
+    check(reacquisitions == 0, "a pair whose shift keeps changing does not re-acquire");
+    check(worstMove < 0.5, "a pair whose shift keeps changing does not move the estimate (worst " +
+                               std::to_string(worstMove) + " in)");
+}
+
 /** the rectangle with its bottom wall replaced by `pieces` */
 FieldModel withBottomWall(const std::vector<Segment> &pieces) {
     FieldModel field;
@@ -794,6 +884,8 @@ int main() {
     testRecoveryBeyondTheGate();
     testShiftIsRelativeToTheFusedState();
     testRecoveryIgnoresUnrelatedReadings();
+    testSteadyShiftWindow();
+    testFacingPairMustBeConsistent();
     testCornerMargin();
     testCovarianceHealth();
 
