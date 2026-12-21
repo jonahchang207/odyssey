@@ -2,7 +2,10 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "odyssey/odommath.hpp"
 
@@ -247,6 +250,373 @@ void testHalfTurnCalibration() {
     }
 }
 
+const double kNaN = std::numeric_limits<double>::quiet_NaN();
+const float kNaNf = std::numeric_limits<float>::quiet_NaN();
+
+void testMotorTravelDropout() {
+    // three motors moving equally; one goes unreadable for 2 calls and comes
+    // back with its encoder reset to 0. The total must equal the true travel
+    odyssey::MotorTravel travel;
+    double truth = 0;
+    for (int tick = 0; tick < 12; tick++) {
+        truth += 1.5;
+        const float good = static_cast<float>(truth);
+        std::vector<float> readings = {good, good, good};
+        if (tick >= 4 && tick < 6) readings[1] = kNaNf;
+        if (tick >= 6) readings[1] = static_cast<float>(truth - 6 * 1.5); // restarted at tick 6
+        const float result = travel.update(readings);
+        if (tick == 0) {
+            near(result, truth, 1e-6, "first call counts from the tare");
+            continue;
+        }
+        near(result, truth, 1e-4, "motor dropout does not move the total");
+    }
+
+    // the old behavior averaged absolute positions: losing one of three
+    // motors at 18 in drops the average by a third of it
+    const float oldBefore = (18.0f + 18.0f + 18.0f) / 3;
+    const float oldAfter = (18.0f + 18.0f + 0.0f) / 3;
+    near(oldAfter - oldBefore, -6, 1e-6, "(old behavior) the average of absolute positions jumps");
+}
+
+void testMotorTravelFullOutage() {
+    odyssey::MotorTravel travel;
+    travel.update({0, 0});
+    near(travel.update({10, 10}), 10, 1e-6, "travel before the outage");
+    for (int i = 0; i < 3; i++)
+        check(std::isnan(travel.update({kNaNf, kNaNf})), "all motors unreadable returns NaN");
+    // motors return with their counts restarted: the first call re-baselines
+    near(travel.update({0, 0}), 10, 1e-6, "first call after the outage re-baselines");
+    near(travel.update({4, 6}), 15, 1e-6, "continues from the last total after recovery");
+}
+
+void testMotorTravelUnitReversion() {
+    // a motor that returns reporting 360x too large (default degree units)
+    // is harmless while it only re-baselines, but if the scale changes
+    // between its first and second good read the error leaks into the
+    // average. This is why TrackingWheel skips a returning motor whose units
+    // were lost, and fixes them before the baseline is taken
+    odyssey::MotorTravel travel;
+    travel.update({0, 0});
+    near(travel.update({1, 1}), 1, 1e-6, "baseline travel");
+    travel.update({1, kNaNf});
+    near(travel.update({2, 360}), 2, 1e-6, "re-baselining ignores the wrong scale");
+    near(travel.update({3, 361}), 3, 1e-6, "same-scale deltas average normally");
+    near(travel.update({4, 2}), 3 + (1 + (2 - 361)) / 2.0, 1e-3,
+         "a scale change after re-baseline does leak through");
+}
+
+void testMotorTravelWasReadable() {
+    odyssey::MotorTravel travel;
+    check(!travel.wasReadable(0), "nothing is readable before the first call");
+    travel.update({0, kNaNf, 3});
+    check(travel.wasReadable(0), "a finite motor was readable");
+    check(!travel.wasReadable(1), "a NaN motor was not readable");
+    check(travel.wasReadable(2), "another finite motor was readable");
+    check(!travel.wasReadable(3), "an unknown index is not readable");
+    travel.update({1, 1, kNaNf});
+    check(travel.wasReadable(1), "a motor that returned is readable again");
+    check(!travel.wasReadable(2), "a motor that dropped out is not readable");
+    travel.update({1});
+    check(!travel.wasReadable(1), "a motor past the end of a shrunk vector is not readable");
+    travel.reset();
+    check(!travel.wasReadable(0), "reset forgets which motors were readable");
+}
+
+void testMotorTravelResizeAndReset() {
+    odyssey::MotorTravel travel;
+    travel.update({0, 0});
+    near(travel.update({2, 2}), 2, 1e-6, "two motors");
+    // a third motor appears: it starts invalid, so it can't add a jump
+    near(travel.update({3, 3, 500}), 3, 1e-6, "new motor re-baselines");
+    near(travel.update({4, 4, 501}), 4, 1e-6, "new motor contributes afterwards");
+    near(travel.update({5, 5}), 5, 1e-6, "vector shrinks");
+    // growing again: the entry that was dropped starts invalid
+    near(travel.update({6, 6, 9}), 6, 1e-6, "vector grows again");
+    check(std::isnan(travel.update({})), "empty vector returns NaN");
+
+    travel.reset();
+    near(travel.update({100, 100}), 100, 1e-6, "reset clears the total and counts from the tare");
+    near(travel.update({101, 101}), 101, 1e-6, "travel counts from the reset");
+}
+
+void testMotorTravelFirstCallAfterReset() {
+    // a wheel polled late after reset() still reports the travel since the
+    // tare, as the docs promise; the old code baselined the first call and
+    // reported 0 after 24 in of driving
+    odyssey::MotorTravel travel;
+    travel.reset();
+    near(travel.update({24, 24}), 24, 1e-6, "travel before the first poll counts");
+    near(travel.update({25, 25}), 25, 1e-6, "and it continues from there");
+
+    // a motor unreadable on that first call joins by re-baselining: its
+    // travel since the tare is already in the total through the others
+    travel.reset();
+    near(travel.update({10, kNaNf}), 10, 1e-6, "one motor readable at the first call");
+    near(travel.update({11, 11}), 11, 1e-6, "the other joins without adding its whole travel");
+    near(travel.update({12, 12}), 12, 1e-6, "then both count");
+
+    // nothing readable at all: the first call that reads still counts from 0
+    travel.reset();
+    check(std::isnan(travel.update({kNaNf, kNaNf})), "nothing readable is NaN");
+    near(travel.update({5, 5}), 5, 1e-6, "the first readable call counts from the tare");
+}
+
+/** feeds an ImuHeading a constant turn rate, optionally failing reads */
+struct ImuRun {
+        odyssey::ImuHeading tracker;
+        double reading = 0;  // cumulative clockwise degrees
+        double truthRad = 0; // true math-radian rotation since the first good read
+        double summed = 0;   // math radians returned by the tracker
+        std::uint32_t timeMs = 0;
+        bool baselined = false;
+
+        std::optional<float> tick(double degPerSecCw, bool fail) {
+            timeMs += 10;
+            reading += degPerSecCw * 10 / 1000.0;
+            if (baselined) truthRad += -degPerSecCw * 10 / 1000.0 * kPi / 180;
+            const std::optional<float> result =
+                tracker.update(fail ? std::numeric_limits<double>::infinity() : reading, timeMs);
+            if (result) summed += *result;
+            else if (!fail) baselined = true;
+            return result;
+        }
+};
+
+void testImuHeadingShortGap() {
+    ImuRun run;
+    for (int i = 0; i < 10; i++) run.tick(600, false);
+    for (int i = 0; i < 10; i++) run.tick(600, i == 3);
+    near(run.summed, run.truthRad, 1e-5, "one failed read loses no rotation");
+}
+
+void testImuHeadingLongGap() {
+    ImuRun run;
+    for (int i = 0; i < 5; i++) run.tick(90, false);
+    for (int i = 0; i < 20; i++) run.tick(90, true); // 200 ms
+    const double before = run.summed;
+    run.reading = 0; // the IMU rebooted and restarts at 0
+    check(!run.tick(0, false).has_value(), "first good read after a long gap re-baselines");
+    near(run.summed, before, 0, "no jump across a long gap");
+    run.truthRad = 0;
+    run.summed = 0;
+    for (int i = 0; i < 5; i++) run.tick(90, false);
+    near(run.summed, run.truthRad, 1e-5, "tracking resumes after the re-baseline");
+}
+
+void testImuHeadingResetDuringShortGap() {
+    ImuRun run;
+    for (int i = 0; i < 40; i++) run.tick(1000, false); // 400 degrees
+    const double before = run.summed;
+    run.tick(0, true);
+    run.reading = 0; // reset to 0 during a short gap
+    check(!run.tick(0, false).has_value(), "reset to zero in a short gap re-baselines");
+    near(run.summed, before, 0, "no spin from the reset");
+}
+
+void testImuHeadingFallbackSubtracted() {
+    // while a read fails the caller applies a wheel-pair heading; when the
+    // IMU returns, the recovered rotation must not count it twice
+    odyssey::ImuHeading tracker;
+    tracker.update(0, 0);
+    double applied = 0;
+    double reading = 0;
+    for (std::uint32_t ms = 10; ms <= 30; ms += 10) {
+        reading += 6; // 6 degrees clockwise per tick
+        if (ms < 30) {
+            check(!tracker.update(kNaN, ms).has_value(), "failed read has no heading");
+            const float fallback = static_cast<float>(-6 * kPi / 180) * 0.9f; // wheels read 10% low
+            tracker.fallbackApplied(fallback);
+            applied += fallback;
+        } else {
+            const std::optional<float> delta = tracker.update(reading, ms);
+            check(delta.has_value(), "short gap is bridged");
+            if (delta) applied += *delta;
+        }
+    }
+    near(applied, -18 * kPi / 180, 1e-5, "fallback plus recovered rotation equals the truth");
+}
+
+void testImuHeadingFallbackAfterRebaseline() {
+    odyssey::ImuHeading tracker;
+    check(!tracker.update(0, 0).has_value(), "first read baselines");
+    tracker.fallbackApplied(0.5f); // nothing failing yet: ignored
+    check(!tracker.update(kNaN, 10).has_value(), "failed read");
+    // a long gap, then a re-baseline tick where the caller also applied a
+    // fallback; that heading happened before the new baseline
+    check(!tracker.update(7, 500).has_value(), "long gap re-baselines");
+    tracker.fallbackApplied(0.25f);
+    const std::optional<float> next = tracker.update(8, 510);
+    check(next.has_value(), "tracking continues");
+    near(next.value_or(0), -1 * kPi / 180, 1e-6, "stale fallback is ignored");
+}
+
+void testImuHeadingImplausibleJump() {
+    odyssey::ImuHeading tracker;
+    tracker.update(0, 0);
+    near(tracker.update(5, 10).value_or(99), -5 * kPi / 180, 1e-6, "normal tick");
+    check(!tracker.update(120, 20).has_value(), "jump faster than the sensor can measure");
+    near(tracker.update(125, 30).value_or(99), -5 * kPi / 180, 1e-6, "baseline is the jump");
+}
+
+/**
+ * Spins a quantized IMU at a constant rate. The IMU produces a new sample on
+ * its own 10 ms clock, so the reading only changes at sample instants and
+ * one odometry tick can span two samples. Ticks alternate between the given
+ * lengths. Returns the number of ticks that did not return a heading change
+ * (after the first), and the summed heading against the truth.
+ */
+struct QuantizedSpin {
+        int rebaselines = 0;
+        double summed = 0;   // math radians returned by the tracker
+        double truthRad = 0; // math radians between the first and last sample
+};
+
+QuantizedSpin spinQuantized(odyssey::ImuHeading tracker, double degPerSecCw,
+                            const std::vector<std::uint32_t>& tickLengthsMs, int ticks) {
+    QuantizedSpin out;
+    std::uint32_t timeMs = 9;
+    double firstReading = 0, lastReading = 0;
+    for (int i = 0; i < ticks; i++) {
+        timeMs += tickLengthsMs[i % tickLengthsMs.size()];
+        lastReading = degPerSecCw * (timeMs / 10 * 10) / 1000.0;
+        if (i == 0) firstReading = lastReading;
+        const std::optional<float> result = tracker.update(lastReading, timeMs);
+        if (result) out.summed += *result;
+        else if (i > 0) out.rebaselines++;
+    }
+    out.truthRad = -(lastReading - firstReading) * kPi / 180;
+    return out;
+}
+
+void testImuHeadingSampleClockJitter() {
+    // 650 deg/s, ticks of 9 and 11 ms against a 10 ms IMU clock: an 11 ms
+    // tick can hold two samples (13 deg) while 1000 * 0.011 + 1 allows 12
+    QuantizedSpin spin = spinQuantized(odyssey::ImuHeading(), 650, {11, 9}, 400);
+    check(spin.rebaselines == 0, "fast spin with sample clock jitter never re-baselines");
+    near(spin.summed, spin.truthRad, 1e-3, "fast spin keeps every degree of rotation");
+
+    // full scale with more jitter
+    spin = spinQuantized(odyssey::ImuHeading(), 1000, {8, 12, 9, 11}, 400);
+    check(spin.rebaselines == 0, "full-scale spin with jittered ticks never re-baselines");
+    near(spin.summed, spin.truthRad, 1e-3, "full-scale spin keeps every degree");
+}
+
+void testImuHeadingResetStillCaught() {
+    // the sample allowance must not let a real reset through
+    odyssey::ImuHeading tracker;
+    double reading = 0;
+    std::uint32_t timeMs = 0;
+    tracker.update(reading, timeMs);
+    for (int i = 0; i < 40; i++) {
+        reading += 10; // 400 degrees at 1000 deg/s
+        timeMs += 10;
+        check(tracker.update(reading, timeMs).has_value(), "accumulating without a reset");
+    }
+    timeMs += 10;
+    check(!tracker.update(0, timeMs).has_value(), "reset from 400 degrees to 0 is caught");
+    timeMs += 10;
+    near(tracker.update(5, timeMs).value_or(99), -5 * kPi / 180, 1e-6, "tracking resumes");
+}
+
+void testImuHeadingTimeWrap() {
+    odyssey::ImuHeading tracker;
+    const std::uint32_t start = 0xFFFFFFF0u;
+    tracker.update(0, start);
+    near(tracker.update(5, start + 10).value_or(99), -5 * kPi / 180, 1e-6, "before the wrap");
+    near(tracker.update(10, start + 20).value_or(99), -5 * kPi / 180, 1e-6, "across the wrap");
+    // a failure across the wrap is still a short gap
+    tracker.update(kNaN, start + 30);
+    near(tracker.update(20, start + 40).value_or(99), -10 * kPi / 180, 1e-6,
+         "short gap across the wrap is bridged");
+}
+
+/**
+ * End to end through the sequence update() runs: truth integrated with 100
+ * substeps per tick, IMU readings as cumulative clockwise degrees, and
+ * deltaTheta = 0 on a tick where the IMU can't supply a heading (no wheel
+ * pair here). With bridging false the old re-baseline-on-failure behavior is
+ * simulated instead.
+ */
+odyssey::Pose simulateImuDropout(int failFirst, int failCount, bool bridging, TruthPose *truthOut) {
+    const Rig rig; // one vertical (-1.25), one horizontal (-2.5)
+    const double tick = 0.01;
+    const int substeps = 100;
+    const double forwardSpeed = 50;
+    const double omega = 10;
+    TruthPose truth = kFacingUpfield;
+    odyssey::Pose estimate(0, 0, static_cast<float>(kPi / 2));
+    odyssey::ImuHeading tracker;
+    // both trackers have a baseline from before the first tick, as they would
+    // after the robot sat still during calibration
+    bool oldValid = true;
+    double oldBaseline = 0;
+    tracker.update(0, 0);
+
+    for (int step = 0; step < 100; step++) {
+        double vertical = 0;
+        double horizontal = 0;
+        for (int i = 0; i < substeps; i++) {
+            const double dt = tick / substeps;
+            const double theta = truth.theta + omega * dt / 2;
+            truth.x += forwardSpeed * std::cos(theta) * dt;
+            truth.y += forwardSpeed * std::sin(theta) * dt;
+            truth.theta += omega * dt;
+            vertical += (forwardSpeed + rig.vertical[0] * omega) * dt;
+            horizontal += (-rig.horizontal[0] * omega) * dt;
+        }
+        const double imuCw = -(truth.theta - kPi / 2) * 180 / kPi;
+        const bool failed = step >= failFirst && step < failFirst + failCount;
+        const double reading = failed ? std::numeric_limits<double>::infinity() : imuCw;
+
+        float deltaTheta = 0;
+        if (bridging) {
+            const std::optional<float> heading =
+                tracker.update(reading, static_cast<std::uint32_t>((step + 1) * 10));
+            if (heading) deltaTheta = *heading;
+        } else if (std::isfinite(reading)) {
+            if (oldValid) deltaTheta = -static_cast<float>((reading - oldBaseline) * kPi / 180);
+            oldBaseline = reading;
+            oldValid = true;
+        } else {
+            oldValid = false;
+        }
+
+        const odyssey::WheelDelta v{static_cast<float>(vertical),
+                                    static_cast<float>(rig.vertical[0])};
+        const odyssey::WheelDelta h{static_cast<float>(horizontal),
+                                    static_cast<float>(rig.horizontal[0])};
+        estimate = odyssey::integrateArc(estimate, odyssey::verticalArc(v, deltaTheta),
+                                         odyssey::horizontalArc(h, deltaTheta), deltaTheta);
+    }
+    *truthOut = truth;
+    return estimate;
+}
+
+void testImuDropoutEndToEnd() {
+    // the heading is recovered exactly however long the (bridged) gap. The
+    // position keeps a small residual that grows with the gap: the failed
+    // ticks' translation is applied at a heading that hasn't caught up yet,
+    // about forward speed * omega * tick^2 * n^2 / 2 for n failed ticks
+    const double positionTolerance[] = {0, 0.05, 0, 0.3};
+    for (const int failCount : {1, 3}) {
+        TruthPose truth;
+        const std::string label = std::to_string(failCount) + " dropped tick(s)";
+        const odyssey::Pose bridged = simulateImuDropout(40, failCount, true, &truth);
+        near(std::hypot(bridged.x - truth.x, bridged.y - truth.y), 0,
+             positionTolerance[failCount], "position error after " + label);
+        near(bridged.theta, truth.theta, 1e-3, "heading error after " + label);
+
+        // the old behavior threw the rotation away: the heading stays wrong
+        const odyssey::Pose old = simulateImuDropout(40, failCount, false, &truth);
+        const double oldHeadingError = std::fabs(old.theta - truth.theta);
+        std::cout << "  old re-baseline behavior, " << label << ": position error "
+                  << std::hypot(old.x - truth.x, old.y - truth.y) << " in, heading error "
+                  << oldHeadingError << " rad\n";
+        check(oldHeadingError > 0.1, "the old behavior really lost rotation (" + label + ")");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +625,22 @@ int main() {
     testWheelHeading();
     testIntegrateArcClosedForm();
     testHalfTurnCalibration();
+    testMotorTravelDropout();
+    testMotorTravelFullOutage();
+    testMotorTravelUnitReversion();
+    testMotorTravelResizeAndReset();
+    testMotorTravelWasReadable();
+    testMotorTravelFirstCallAfterReset();
+    testImuHeadingShortGap();
+    testImuHeadingLongGap();
+    testImuHeadingResetDuringShortGap();
+    testImuHeadingFallbackSubtracted();
+    testImuHeadingFallbackAfterRebaseline();
+    testImuHeadingImplausibleJump();
+    testImuHeadingTimeWrap();
+    testImuHeadingSampleClockJitter();
+    testImuHeadingResetStillCaught();
+    testImuDropoutEndToEnd();
 
     if (failures != 0) {
         std::cerr << failures << " test(s) failed\n";

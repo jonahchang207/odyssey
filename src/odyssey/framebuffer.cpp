@@ -42,22 +42,33 @@ void Framebuffer::setPixel(int x, int y, std::uint32_t color) {
 
 void Framebuffer::clear(std::uint32_t color) { std::fill(pixels_.begin(), pixels_.end(), color); }
 
+void Framebuffer::fillSpan(long long x0, long long x1, long long y0, long long y1, std::uint32_t color) {
+    // all bounds are clipped before any index or iterator is formed, so a
+    // rectangle entirely outside the clip never points past the buffer
+    x0 = std::max<long long>(x0, clipX0_);
+    y0 = std::max<long long>(y0, clipY0_);
+    x1 = std::min<long long>(x1, clipX1_);
+    y1 = std::min<long long>(y1, clipY1_);
+    if (x0 > x1 || y0 > y1) return;
+    for (long long row = y0; row <= y1; row++)
+        std::fill_n(pixels_.begin() + static_cast<std::ptrdiff_t>(row * width_ + x0),
+                    static_cast<std::ptrdiff_t>(x1 - x0 + 1), color);
+}
+
 void Framebuffer::fillRect(int x, int y, int width, int height, std::uint32_t color) {
-    const int x0 = std::max(x, clipX0_);
-    const int y0 = std::max(y, clipY0_);
-    const int x1 = std::min(x + width - 1, clipX1_);
-    const int y1 = std::min(y + height - 1, clipY1_);
-    for (int row = y0; row <= y1; row++)
-        std::fill_n(pixels_.begin() + static_cast<std::ptrdiff_t>(row) * width_ + x0,
-                    std::max(0, x1 - x0 + 1), color);
+    if (width <= 0 || height <= 0) return;
+    // 64-bit so x + width - 1 can't overflow
+    fillSpan(x, static_cast<long long>(x) + width - 1, y, static_cast<long long>(y) + height - 1, color);
 }
 
 void Framebuffer::drawRect(int x, int y, int width, int height, std::uint32_t color) {
     if (width <= 0 || height <= 0) return;
-    fillRect(x, y, width, 1, color);
-    fillRect(x, y + height - 1, width, 1, color);
-    fillRect(x, y, 1, height, color);
-    fillRect(x + width - 1, y, 1, height, color);
+    const long long right = static_cast<long long>(x) + width - 1;
+    const long long bottom = static_cast<long long>(y) + height - 1;
+    fillSpan(x, right, y, y, color);
+    fillSpan(x, right, bottom, bottom, color);
+    fillSpan(x, x, y, bottom, color);
+    fillSpan(right, right, y, bottom, color);
 }
 
 void Framebuffer::drawLine(int x0, int y0, int x1, int y1, std::uint32_t color) {
@@ -84,9 +95,15 @@ void Framebuffer::drawLine(int x0, int y0, int x1, int y1, std::uint32_t color) 
 
 void Framebuffer::fillCircle(int centerX, int centerY, int radius, std::uint32_t color) {
     if (radius < 0) return;
-    for (int dy = -radius; dy <= radius; dy++) {
-        const int half = static_cast<int>(std::sqrt(static_cast<float>(radius * radius - dy * dy)));
-        fillRect(centerX - half, centerY + dy, 2 * half + 1, 1, color);
+    // only the rows inside the clip are visited, however large the radius
+    const long long first = std::max<long long>(-static_cast<long long>(radius), clipY0_ - static_cast<long long>(centerY));
+    const long long last = std::min<long long>(radius, clipY1_ - static_cast<long long>(centerY));
+    const double radiusSquared = static_cast<double>(radius) * radius;
+    for (long long dy = first; dy <= last; dy++) {
+        // max: a fused multiply-add can leave the difference a hair below zero
+        const long long half = static_cast<long long>(std::sqrt(std::max(0.0, radiusSquared - static_cast<double>(dy) * dy)));
+        const long long row = centerY + dy;
+        fillSpan(centerX - half, centerX + half, row, row, color);
     }
 }
 
@@ -95,28 +112,40 @@ void Framebuffer::fillConvexPolygon(const std::vector<Point>& points, std::uint3
     float minY = points[0].y;
     float maxY = points[0].y;
     for (const Point& point : points) {
+        if (!std::isfinite(point.x) || !std::isfinite(point.y)) return;
         minY = std::min(minY, point.y);
         maxY = std::max(maxY, point.y);
     }
+    // visit only the rows inside the clip; clamping while still a float keeps
+    // the cast to int in range however far away the polygon is
+    const float firstRow = std::max(std::ceil(minY - 0.5f), static_cast<float>(clipY0_));
+    const float lastRow = std::min(std::floor(maxY - 0.5f), static_cast<float>(clipY1_));
+    if (!(firstRow <= lastRow)) return;
+    const float columnLow = static_cast<float>(clipX0_) - 1;
+    const float columnHigh = static_cast<float>(clipX1_) + 1;
     // a pixel is inside when its center (x + 0.5, y + 0.5) is
-    for (int y = static_cast<int>(std::ceil(minY - 0.5f)); y <= static_cast<int>(std::floor(maxY - 0.5f));
-         y++) {
+    for (int y = static_cast<int>(firstRow); y <= static_cast<int>(lastRow); y++) {
         const float sampleY = y + 0.5f;
-        float left = INFINITY;
-        float right = -INFINITY;
+        double left = INFINITY;
+        double right = -INFINITY;
         for (std::size_t i = 0; i < points.size(); i++) {
             const Point& a = points[i];
             const Point& b = points[(i + 1) % points.size()];
             if ((a.y <= sampleY && b.y > sampleY) || (b.y <= sampleY && a.y > sampleY)) {
-                const float x = a.x + (sampleY - a.y) * (b.x - a.x) / (b.y - a.y);
+                // double: float differences of far-apart points overflow
+                const double x = a.x + (sampleY - static_cast<double>(a.y)) *
+                                           (static_cast<double>(b.x) - a.x) /
+                                           (static_cast<double>(b.y) - a.y);
                 left = std::min(left, x);
                 right = std::max(right, x);
             }
         }
         if (left > right) continue;
-        const int x0 = static_cast<int>(std::ceil(left - 0.5f));
-        const int x1 = static_cast<int>(std::floor(right - 0.5f));
-        fillRect(x0, y, x1 - x0 + 1, 1, color);
+        const int x0 = static_cast<int>(std::ceil(std::clamp(left - 0.5, static_cast<double>(columnLow),
+                                                              static_cast<double>(columnHigh))));
+        const int x1 = static_cast<int>(std::floor(std::clamp(right - 0.5, static_cast<double>(columnLow),
+                                                               static_cast<double>(columnHigh))));
+        fillSpan(x0, x1, y, y, color);
     }
 }
 

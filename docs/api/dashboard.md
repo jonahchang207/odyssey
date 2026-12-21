@@ -20,7 +20,7 @@ void resumeDashboard();
 | `runSelectedAuton` | Runs the selected routine on the calling task; call from `autonomous()`. `false` if the dashboard isn't started, there are no autons, or the routine is empty |
 | `getSelectedAuton` | Index of the selection (0 before start or with no autons) |
 | `selectAuton` | Selects by index, exactly as a tap would (the screen, controller, and SD card follow). `false` if not running or out of range |
-| `pauseDashboard` / `resumeDashboard` | Stop and restart drawing and input; the selection is kept |
+| `pauseDashboard` / `resumeDashboard` | Stop and restart drawing and input; the selection is kept. `pauseDashboard` waits, holding nothing, until the dashboard has stopped and released the controller lines: normally under a frame, but up to about a quarter of a second when it was showing the auton on the controller (to respect the controller's write rate). Nothing is drawn after it returns. It gives up after half a second, so it can never hang, and it is safe to call from a competition task that the mode change may delete. Only a dashboard task starved that long (by a higher-priority task that never delays) makes it give up, and then one more frame and the controller clear may still land after it returns. It does nothing before `startDashboard`, and calling it again while paused returns at once. `resumeDashboard` redraws and ignores touches made while paused |
 
 Selection rules:
 
@@ -31,7 +31,14 @@ Selection rules:
   independently, so the dashboard never consumes `get_digital_new_press`
   events your own code relies on.
 - With `rememberSelection` and a micro SD card, the selection is saved to
-  `/usd/odyssey_auton.txt` on every change and restored by name at start.
+  `/usd/odyssey_auton.txt` on every change and restored at start. The file
+  holds the name on its first line and the index on its second. On restore the
+  saved index is used when the auton at that index still has the saved name, so
+  two autons can share a name (say, a red and a blue "Rush"). If the list has
+  changed and the index no longer matches, the first auton with that name is
+  selected, and a name that no longer exists leaves the default. An auton with an
+  empty name is restored the same way, by its index. Files from
+  before the index was added (name only) restore by name.
 
 ## `DashboardConfig`
 
@@ -47,8 +54,17 @@ struct DashboardConfig {
 ```
 
 The dashboard reads the localization configuration (map, sensor devices,
-mounts) through `getLocalizationConfig()` and picks up a configuration made
-after it starts within a second. It runs at `TASK_PRIORITY_DEFAULT - 2`.
+mounts) and picks up a configuration made after it starts, or changed by a
+`stopLocalization()` / `configureLocalization()` / `startLocalization()`
+cycle, on the next frame. A row is never labeled with another configuration's
+sensor: for the frame in which the sensor list changes, localization is shown
+as unavailable. It runs at `TASK_PRIORITY_DEFAULT - 2`.
+
+The dashboard reads the distance sensors only through the running localization
+service, never through the `pros::Distance` pointers in the configuration. While
+localization isn't running (not started, or after `stopLocalization()`) it shows
+`IDLE` and `--` for every sensor, and once `stopLocalization()` returns it
+never touches the devices, so you may destroy them.
 
 ## `Auton`
 

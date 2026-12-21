@@ -6,6 +6,7 @@
 #include <limits>
 #include <utility>
 
+#include "localizationinternal.hpp"
 #include "odyssey/odometry.hpp"
 #include "odyssey/util.hpp"
 #include "pros/error.h"
@@ -45,6 +46,8 @@ pros::Task *localizationTask = nullptr;
 pros::Mutex serviceMutex;
 pros::Mutex statusMutex;
 std::atomic<bool> configured(false);
+// bumped (under serviceMutex) by every configureLocalization(); 0 before the first
+std::atomic<std::uint32_t> configGeneration(0);
 std::atomic<bool> running(false);
 std::atomic<LocalizationMode> activeMode(LocalizationMode::DISABLED);
 std::atomic<std::uint32_t> activePeriodMs(50);
@@ -107,7 +110,7 @@ bool confidentEstimate(const EstimatorStep &step) {
     return step.finite && step.validSensorCount >= gates.minimumValidSensors && samplesHealthy &&
            std::sqrt(step.estimate.varianceX) <= gates.maximumSigmaX &&
            std::sqrt(step.estimate.varianceY) <= gates.maximumSigmaY &&
-           (!headingSpreadGated() || step.estimate.sigmaTheta <= gates.maximumSigmaTheta);
+           (!headingSpreadGated() || step.estimate.sigmaTheta <= degToRad(gates.maximumSigmaThetaDegrees));
 }
 
 Pose convertPose(Pose pose, bool radians) {
@@ -174,18 +177,18 @@ CorrectionRejection evaluateCorrection(const EstimatorStep &step, const mcl::Odo
     if (std::sqrt(step.estimate.varianceX) > gates.maximumSigmaX ||
         std::sqrt(step.estimate.varianceY) > gates.maximumSigmaY)
         return CorrectionRejection::EXCESSIVE_POSITION_SPREAD;
-    if (headingSpreadGated() && step.estimate.sigmaTheta > gates.maximumSigmaTheta)
+    if (headingSpreadGated() && step.estimate.sigmaTheta > degToRad(gates.maximumSigmaThetaDegrees))
         return CorrectionRejection::EXCESSIVE_ANGULAR_SPREAD;
 
     const Pose currentOutput = applyCorrection(rawPose, correction);
     if (currentOutput.distance(localizedPose) > gates.maximumTranslationCorrection)
         return CorrectionRejection::EXCESSIVE_TRANSLATION_CORRECTION;
     if (std::fabs(mcl::shortestAngleDifference(localizedPose.theta, currentOutput.theta)) >
-        gates.maximumHeadingCorrection)
+        degToRad(gates.maximumHeadingCorrectionDegrees))
         return CorrectionRejection::EXCESSIVE_HEADING_CORRECTION;
     if (gates.requireStationary &&
         (std::hypot(delta.forward, delta.rightward) > gates.stationaryTranslationThreshold ||
-         std::fabs(delta.theta) > gates.stationaryRotationThreshold))
+         std::fabs(delta.theta) > degToRad(gates.stationaryRotationThresholdDegrees)))
         return CorrectionRejection::ROBOT_MOVING;
     return CorrectionRejection::NONE;
 }
@@ -202,10 +205,9 @@ void updateCorrection(const Pose &rawPose, const Pose &localizedPose) {
                        currentOutput.theta);
     const float headingError =
         mcl::shortestAngleDifference(localizedPose.theta, currentOutput.theta);
+    const float maximumHeadingStep = degToRad(std::fabs(serviceConfig.correction.maximumHeadingStepDegrees));
     boundedOutput.theta = mcl::wrapAngle(
-        currentOutput.theta + std::clamp(headingError,
-                                         -std::fabs(serviceConfig.correction.maximumHeadingStep),
-                                         std::fabs(serviceConfig.correction.maximumHeadingStep)));
+        currentOutput.theta + std::clamp(headingError, -maximumHeadingStep, maximumHeadingStep));
     correction = correctionFor(rawPose, boundedOutput);
 }
 
@@ -221,6 +223,22 @@ void initializeAtOdometry(const OdometryState &state) {
     correctionTimestampMs = 0;
     statusMutex.give();
     stableUpdateCount = 0;
+}
+
+/**
+ * The status of a service that has no estimate yet: every pose is raw
+ * odometry. Reads the service's config, so the caller holds serviceMutex;
+ * publish the result under statusMutex.
+ */
+LocalizationStatus idleStatus(const Pose &odometryPose) {
+    LocalizationStatus idle;
+    idle.mode = activeMode.load();
+    idle.estimator = serviceConfig.estimator;
+    idle.odometryPose = odometryPose;
+    idle.localizedPose = odometryPose;
+    idle.outputPose = odometryPose;
+    idle.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
+    return idle;
 }
 
 void localizationUpdate() {
@@ -243,7 +261,7 @@ void localizationUpdate() {
         dtSeconds = 0;
         forcedRejection = CorrectionRejection::ODOMETRY_RESET;
     } else if (std::hypot(delta.forward, delta.rightward) > serviceConfig.maximumOdometryDelta ||
-               std::fabs(delta.theta) > serviceConfig.maximumOdometryRotationDelta) {
+               std::fabs(delta.theta) > degToRad(serviceConfig.maximumOdometryRotationDeltaDegrees)) {
         initializeAtOdometry(odometry);
         delta = {};
         dtSeconds = 0;
@@ -259,8 +277,9 @@ void localizationUpdate() {
         if (configuredSensor.device != nullptr && configuredSensor.model.enabled) {
             rawRange = configuredSensor.device->get();
             rawConfidence = configuredSensor.device->get_confidence();
-            if (rawRange != PROS_ERR && rawRange != kNoObjectDistance && rawRange >= 0)
-                rangeInches = rawRange / kMillimetersPerInch;
+            const DistanceReading reading = interpretDistance(rawRange);
+            if (reading.state == DistanceReading::State::Valid)
+                rangeInches = reading.inches;
         }
         observationBuffer[index] = {index, rangeInches, rawConfidence};
         if (serviceConfig.telemetryEnabled)
@@ -325,11 +344,12 @@ void localizationUpdate() {
     next.localizedPose = localizedPose;
     next.outputPose = outputPose;
     next.odometryToLocalizedDistance = odometry.pose.distance(localizedPose);
-    next.odometryToLocalizedHeading =
-        mcl::shortestAngleDifference(localizedPose.theta, odometry.pose.theta);
+    // a clockwise-positive difference is the negative of the math-frame one
+    next.odometryToLocalizedHeadingDegrees =
+        -radToDeg(mcl::shortestAngleDifference(localizedPose.theta, odometry.pose.theta));
     next.varianceX = step.estimate.varianceX;
     next.varianceY = step.estimate.varianceY;
-    next.sigmaTheta = step.estimate.sigmaTheta;
+    next.sigmaThetaDegrees = radToDeg(step.estimate.sigmaTheta);
     next.effectiveSampleSize = step.effectiveSampleSize;
     next.measurementQuality = step.measurementQuality;
     next.validSensorCount = step.validSensorCount;
@@ -375,6 +395,12 @@ bool configureLocalization(const LocalizationConfig &config) {
         config.field.segments.empty())
         return false;
     serviceMutex.take(TIMEOUT_MAX);
+    // start may have won the lock after the check above; the configuration
+    // only ever changes while the service is stopped
+    if (running.load()) {
+        serviceMutex.give();
+        return false;
+    }
     std::vector<mcl::SensorModel> models;
     models.reserve(config.distanceSensors.size());
     for (const DistanceSensorConfig &sensor : config.distanceSensors)
@@ -384,6 +410,7 @@ bool configureLocalization(const LocalizationConfig &config) {
     particleFilter = nullptr;
     kalmanFilter = nullptr;
     serviceConfig = config;
+    configGeneration.fetch_add(1);
     if (kalman)
         kalmanFilter = new ekf::Filter(config.kalman, config.field, std::move(models));
     else
@@ -392,19 +419,35 @@ bool configureLocalization(const LocalizationConfig &config) {
     sensorBuffer.resize(config.distanceSensors.size());
     activePeriodMs.store(std::max<std::uint32_t>(config.updatePeriodMs, 10));
     activeMode.store(config.mode);
+    // a stopped service's status for the new configuration: the one stop left
+    // behind still describes the old one (estimator, particle count)
+    LocalizationStatus idle = idleStatus(getOdometryState().pose);
+    idle.correctionRejection = CorrectionRejection::DISABLED;
+    statusMutex.take(TIMEOUT_MAX);
+    latestStatus = std::move(idle);
+    statusMutex.give();
     configured.store(true);
     serviceMutex.give();
     return true;
 }
 
 std::optional<LocalizationConfig> getLocalizationConfig() {
+    std::uint32_t generation = 0;
+    return getLocalizationConfigWithGeneration(generation);
+}
+
+std::optional<LocalizationConfig> getLocalizationConfigWithGeneration(std::uint32_t &generation) {
+    generation = 0;
     if (!configured.load())
         return std::nullopt;
     serviceMutex.take(TIMEOUT_MAX);
     LocalizationConfig copy = serviceConfig;
+    generation = configGeneration.load(); // the copy and its generation, under one lock
     serviceMutex.give();
     return copy;
 }
+
+std::uint32_t localizationConfigGeneration() { return configGeneration.load(); }
 
 bool startLocalization() {
     if (!configured.load() || running.load())
@@ -414,16 +457,11 @@ bool startLocalization() {
     if (particleFilter != nullptr && serviceConfig.filter.randomSeed == 0)
         particleFilter->setSeed(pros::millis() ^ 0x9e3779b9U);
     initializeAtOdometry(odometry);
-    statusMutex.take(TIMEOUT_MAX);
-    latestStatus = {};
-    latestStatus.mode = activeMode.load();
-    latestStatus.estimator = serviceConfig.estimator;
-    latestStatus.odometryPose = odometry.pose;
-    latestStatus.localizedPose = odometry.pose;
-    latestStatus.outputPose = odometry.pose;
-    latestStatus.particleCount = usingKalman() ? 0 : serviceConfig.filter.particleCount;
+    LocalizationStatus idle = idleStatus(odometry.pose);
     if (serviceConfig.telemetryEnabled)
-        latestStatus.sensors.resize(serviceConfig.distanceSensors.size());
+        idle.sensors.resize(serviceConfig.distanceSensors.size());
+    statusMutex.take(TIMEOUT_MAX);
+    latestStatus = std::move(idle);
     statusMutex.give();
     totalExecutionTimeUs = 0;
     executionCount = 0;
@@ -434,7 +472,50 @@ bool startLocalization() {
     return true;
 }
 
-void stopLocalization() { running.store(false); }
+void stopLocalization() {
+    // serviceMutex waits out an update in progress and makes this a barrier:
+    // an update that was queued behind us sees running == false and returns
+    // without reading the sensors or publishing a status
+    serviceMutex.take(TIMEOUT_MAX);
+    running.store(false);
+    const Pose odometry = getOdometryState().pose;
+    // report a stopped service, not the last live update
+    LocalizationStatus idle = idleStatus(odometry);
+    idle.correctionRejection = CorrectionRejection::DISABLED;
+    statusMutex.take(TIMEOUT_MAX);
+    latestStatus = std::move(idle);
+    statusMutex.give();
+    serviceMutex.give();
+}
+
+DistanceReading interpretDistance(std::int32_t rawMillimeters) {
+    DistanceReading reading;
+    if (rawMillimeters == PROS_ERR) {
+        reading.state = DistanceReading::State::Offline;
+    } else if (rawMillimeters == kNoObjectDistance || rawMillimeters < 0) {
+        reading.state = DistanceReading::State::NoObject;
+    } else {
+        reading.state = DistanceReading::State::Valid;
+        reading.inches = rawMillimeters / kMillimetersPerInch;
+    }
+    return reading;
+}
+
+bool readLocalizationDistances(std::vector<DistanceReading>& readings, std::uint32_t& generation) {
+    readings.clear();
+    generation = 0;
+    serviceMutex.take(TIMEOUT_MAX);
+    if (!running.load()) {
+        serviceMutex.give();
+        return false;
+    }
+    for (const DistanceSensorConfig &sensor : serviceConfig.distanceSensors)
+        readings.push_back(sensor.device != nullptr ? interpretDistance(sensor.device->get())
+                                                    : DistanceReading());
+    generation = configGeneration.load();
+    serviceMutex.give();
+    return true;
+}
 
 bool resetLocalization() {
     if (!configured.load())
@@ -497,6 +578,11 @@ LocalizationStatus getLocalizationStatus() {
     LocalizationStatus snapshot = latestStatus;
     statusMutex.give();
     snapshot.mode = activeMode.load();
+    // the service keeps poses in math radians; the status reports compass
+    // degrees (the *Degrees fields are stored in degrees already)
+    snapshot.odometryPose = convertPose(snapshot.odometryPose, false);
+    snapshot.localizedPose = convertPose(snapshot.localizedPose, false);
+    snapshot.outputPose = convertPose(snapshot.outputPose, false);
     return snapshot;
 }
 

@@ -121,10 +121,36 @@ That's the whole algorithm — about 60 lines of real code.
   invisible in spins and straight drives but tracks every real sideways slide
   backwards. Check wheel direction by pushing the robot, before touching
   offsets.
-- **Sensor dropouts are skipped, not differenced.** A tracking wheel or IMU
-  that can't be read (`PROS_ERR`) is left out of that tick, and its first
-  good reading afterwards only sets a new baseline, because a sensor that
-  loses power restarts its count from zero.
+- **Sensor dropouts are skipped, not differenced.** A tracking wheel that
+  can't be read (`PROS_ERR`) is left out of that tick, and its first good
+  reading afterwards only sets a new baseline, because a sensor that loses
+  power restarts its count from zero.
+- **Drive-motor wheels track each motor's change.** Averaging the motors'
+  absolute positions would jump whenever one drops out or comes back with its
+  encoder restarted: three motors at 200 in become two at 200 and one at 0,
+  and the average falls by 67 in while staying a perfectly finite number.
+  Instead each motor's change since the last tick is averaged, and a motor
+  that returns only sets a new baseline, so it can't move the total. If it
+  lost its encoder units with its power, they are set again first and it
+  rejoins a tick later.
+- **IMU gaps up to 100 ms are bridged.** One failed IMU read doesn't lose any
+  rotation: the next good reading still holds everything the robot turned in
+  between, and it is applied on that tick. A longer gap means the IMU
+  rebooted and restarted from zero, so its first good reading only sets a new
+  baseline. So does a change faster than the sensor can measure (its gyro
+  tops out at 1000 deg/s), which can only be a reset. The IMU samples on its
+  own 10 ms clock, not in step with the odometry loop, so one tick can hold
+  two samples' worth of rotation; the rate check therefore allows 20 ms more
+  than the tick's length, plus 1 degree. A jump smaller than that (about
+  30 degrees in one tick) is taken as real rotation, so don't tare or set
+  the IMU's rotation or heading yourself while odometry runs: change the
+  heading with `setPose`. If a pair of wheels
+  supplied the heading while the IMU was out, that heading is subtracted from
+  the recovered rotation, so nothing is counted twice. While the gap lasts the
+  robot's translation is still integrated at the old heading, so a bridged
+  gap leaves a small position error that grows with its length (about
+  0.05 in for one tick at 50 in/s while turning at 10 rad/s) even though the
+  heading comes back exactly.
 
 <div class="odyssey-next" markdown>
 

@@ -1,4 +1,5 @@
 #include <cmath>
+#include <optional>
 #include <vector>
 
 #include "odyssey/odometry.hpp"
@@ -35,10 +36,8 @@ static Pose odomPose(0, 0, M_PI_2);
 static std::uint32_t resetGeneration = 0;
 
 /**
- * A sensor's last good reading. Invalid until the first good read, and again
- * after any failed read. Stored as double: the IMU reports double, and
- * truncating the baseline to float leaked a rounding residual into every
- * tick's heading change, even with the robot sitting still
+ * A tracking wheel's last good reading. Invalid until the first good read, and
+ * again after any failed read. (The IMU has its own tracker, ImuHeading)
  */
 struct Baseline {
         double value = 0;
@@ -49,7 +48,7 @@ static Baseline vertical1Baseline;
 static Baseline vertical2Baseline;
 static Baseline horizontal1Baseline;
 static Baseline horizontal2Baseline;
-static Baseline imuBaseline;
+static ImuHeading imuHeading;
 
 static pros::Task* trackingTask = nullptr;
 static pros::Mutex poseMutex;
@@ -87,7 +86,7 @@ static void resetBaselines() {
     vertical2Baseline = {};
     horizontal1Baseline = {};
     horizontal2Baseline = {};
-    imuBaseline = {};
+    imuHeading.reset();
 }
 
 /**
@@ -126,28 +125,30 @@ void update() {
     float deltaTheta = 0;
     bool headingFound = false;
     if (odomSensors.imu) {
-        const double imuRotation = odomSensors.imu->get_rotation();
-        if (std::isfinite(imuRotation)) {
-            if (imuBaseline.valid) {
-                // IMU rotation is clockwise positive; internal theta is CCW
-                deltaTheta = -degToRad(static_cast<float>(imuRotation - imuBaseline.value));
-                headingFound = true;
-            }
-            imuBaseline = {imuRotation, true};
-        } else {
-            // an IMU that drops out recalibrates and restarts from 0 when it
-            // reconnects, so re-baseline after any failure
-            imuBaseline.valid = false;
+        // a brief read failure is bridged: the rotation it hid arrives with
+        // the next good read. A long gap or an impossible jump means the IMU
+        // rebooted, and only re-baselines (see ImuHeading)
+        const std::optional<float> imuDelta =
+            imuHeading.update(odomSensors.imu->get_rotation(), pros::millis());
+        if (imuDelta) {
+            deltaTheta = *imuDelta;
+            headingFound = true;
         }
     }
+    bool fromFallback = false;
     if (!headingFound && hasV1 && hasV2 && v1.offset != v2.offset) {
         deltaTheta = verticalPairHeading(v1, v2);
         headingFound = true;
+        fromFallback = true;
     }
     if (!headingFound && hasH1 && hasH2 && h1.offset != h2.offset) {
         deltaTheta = horizontalPairHeading(h1, h2);
         headingFound = true;
+        fromFallback = true;
     }
+    // tell the IMU tracker how much heading the wheels supplied while it was
+    // out, so the rotation it recovers later isn't counted twice
+    if (fromFallback && odomSensors.imu) imuHeading.fallbackApplied(deltaTheta);
     // if no heading source exists at all, deltaTheta stays 0 and tracking is
     // translation-only
 

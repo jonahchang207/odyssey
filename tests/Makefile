@@ -11,7 +11,7 @@ BENCHMARK := mcl_benchmark
 SOURCES := mcl_tests.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
 ODOMETRY_SOURCES := odometry_tests.cpp $(ROOT)/src/odyssey/odommath.cpp $(ROOT)/src/odyssey/pose.cpp
 EKF_SOURCES := ekf_tests.cpp $(ROOT)/src/odyssey/ekf.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
-SELECTOR_SOURCES := autonselector_tests.cpp $(ROOT)/src/odyssey/autonselector.cpp
+SELECTOR_SOURCES := autonselector_tests.cpp $(ROOT)/src/odyssey/autonselector.cpp $(ROOT)/src/odyssey/selectionfile.cpp
 DASHBOARD_SOURCES := dashboard_tests.cpp $(ROOT)/src/odyssey/framebuffer.cpp $(ROOT)/src/odyssey/dashboardfonts.cpp \
 	$(ROOT)/src/odyssey/dashboardview.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
 BENCHMARK_SOURCES := mcl_benchmark.cpp $(ROOT)/src/odyssey/mcl.cpp $(ROOT)/src/odyssey/pose.cpp
@@ -34,8 +34,8 @@ $(ODOMETRY): $(ODOMETRY_SOURCES)
 $(EKF): $(EKF_SOURCES)
 	$(CXX) $(CXXFLAGS) -I$(ROOT)/include $(EKF_SOURCES) -o $(EKF)
 
-$(SELECTOR): $(SELECTOR_SOURCES)
-	$(CXX) $(CXXFLAGS) -pthread -I$(ROOT)/include $(SELECTOR_SOURCES) -o $(SELECTOR)
+$(SELECTOR): $(SELECTOR_SOURCES) $(ROOT)/src/odyssey/selectionfile.hpp
+	$(CXX) $(CXXFLAGS) -pthread -I$(ROOT)/include -I$(ROOT)/src/odyssey $(SELECTOR_SOURCES) -o $(SELECTOR)
 
 $(DASHBOARD): $(DASHBOARD_SOURCES) $(ROOT)/src/odyssey/framebuffer.hpp $(ROOT)/src/odyssey/dashboardview.hpp
 	$(CXX) $(CXXFLAGS) -I$(ROOT)/include $(DASHBOARD_SOURCES) -o $(DASHBOARD)

@@ -35,3 +35,4 @@ tests/autonselector_tests
 tests/dashboard_tests
 tests/dashboard_preview
 tests/preview/
+tests/*.dSYM/

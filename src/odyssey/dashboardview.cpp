@@ -336,6 +336,7 @@ void View::drawLocalization(Framebuffer& buffer, const Snapshot& snapshot) const
                 verdict = "OFFLINE";
                 verdictColor = kWarning;
                 break;
+            case SensorHealth::Idle: rangeColor = kDim; break;
         }
         rightText(buffer, kPanelX + 125, rowY, kFontSmall, rangeColor, range);
         buffer.drawText(kPanelX + 138, rowY, kFontSmall, verdictColor, fitText(verdict, kFontSmall, 90));
@@ -378,6 +379,38 @@ void View::drawAutons(Framebuffer& buffer, const Snapshot& snapshot) const {
                  snapshot.controllerSelecting && canStep ? kAccent : kMuted, position);
     centeredText(buffer, left, width, kAutonTop + 20, kFontMediumBold, kWhite, snapshot.autonName);
     centeredText(buffer, left, width, kAutonTop + 40, kFontSmall, kMuted, snapshot.autonDescription);
+}
+
+void chooseSensorReading(SensorReadout& readout, const SensorEvidence& evidence) {
+    const bool judged = evidence.judged.has_value();
+    const std::optional<SensorSample>& sample = judged ? evidence.judged : evidence.live;
+    if (!sample) {
+        readout.health = SensorHealth::Idle; // not read, so nothing to report
+        return;
+    }
+    switch (sample->kind) {
+        case SensorSample::Kind::Offline: readout.health = SensorHealth::Offline; break;
+        case SensorSample::Kind::NoObject: readout.health = SensorHealth::NoObject; break;
+        case SensorSample::Kind::Distance:
+            readout.rangeInches = sample->inches;
+            readout.health = SensorHealth::Raw;
+            if (judged) {
+                readout.health = evidence.accepted ? SensorHealth::Accepted : SensorHealth::Rejected;
+                readout.verdict = evidence.verdict;
+            }
+            break;
+    }
+}
+
+std::string directionLabel(float yaw) {
+    // wrap to (-180, 180]
+    float wrapped = std::fmod(yaw, 360.0f);
+    if (wrapped <= -180.0f) wrapped += 360.0f;
+    else if (wrapped > 180.0f) wrapped -= 360.0f;
+    if (std::fabs(wrapped) < 45.0f) return "FRONT";
+    if (wrapped >= 45.0f && wrapped < 135.0f) return "RIGHT";
+    if (wrapped <= -45.0f && wrapped > -135.0f) return "LEFT";
+    return "BACK";
 }
 
 } // namespace odyssey::dashboard

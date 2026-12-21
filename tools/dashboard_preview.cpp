@@ -58,7 +58,7 @@ bool writeBmp(const Framebuffer& buffer, const std::string& path, int scale) {
 std::vector<SensorReadout> sensorsAt(float x, float y, float heading,
                                      const std::vector<SensorHealth>& health) {
     const char* labels[] = {"FRONT", "RIGHT", "BACK", "LEFT"};
-    const float yaws[] = {0, -1.5708f, 3.1416f, 1.5708f};
+    const float yaws[] = {0, 90, 180, -90}; // compass degrees, clockwise from forward
     const float offsets[][2] = {{0, 6}, {6, 0}, {0, -6}, {-6, 0}};
     const mcl::FieldModel field = mcl::FieldModel::rectangle(-70.2f, 70.2f, -70.2f, 70.2f);
     const Pose pose(x, y, (90.0f - heading) * 3.14159265f / 180.0f);
@@ -67,7 +67,7 @@ std::vector<SensorReadout> sensorsAt(float x, float y, float heading,
         mcl::SensorModel model;
         model.offsetX = offsets[i % 4][0];
         model.offsetY = offsets[i % 4][1];
-        model.yaw = yaws[i % 4];
+        model.yawDegrees = yaws[i % 4];
         SensorReadout readout;
         readout.label = i < 4 ? labels[i] : "S" + std::to_string(i + 1);
         readout.health = health[i];
@@ -84,8 +84,8 @@ std::vector<SensorReadout> sensorsAt(float x, float y, float heading,
             readout.health = SensorHealth::NoObject; // beyond what a V5 sensor can see
             readout.hasRay = false;
         }
-        readout.endX = readout.originX + readout.rangeInches * std::cos(pose.theta + model.yaw);
-        readout.endY = readout.originY + readout.rangeInches * std::sin(pose.theta + model.yaw);
+        readout.endX = readout.originX + readout.rangeInches * std::cos(pose.theta + mcl::sensorYawRadians(model));
+        readout.endY = readout.originY + readout.rangeInches * std::sin(pose.theta + mcl::sensorYawRadians(model));
         readouts.push_back(readout);
     }
     return readouts;
@@ -143,6 +143,20 @@ Snapshot bareRobot() {
     return snapshot;
 }
 
+/** localization stopped: the sensors aren't read, so no readings or verdicts */
+Snapshot localizationStopped() {
+    Snapshot snapshot = disabledOnField();
+    snapshot.state = "IDLE";
+    snapshot.tracking = false;
+    snapshot.positionSigma = -1;
+    snapshot.odometryOffset = -1;
+    snapshot.sensors = sensorsAt(snapshot.x, snapshot.y, snapshot.heading,
+                                 {SensorHealth::Idle, SensorHealth::Idle, SensorHealth::Idle,
+                                  SensorHealth::Idle});
+    for (SensorReadout& sensor : snapshot.sensors) sensor.hasRay = false;
+    return snapshot;
+}
+
 Snapshot stressed() {
     Snapshot snapshot = disabledOnField();
     snapshot.matchState = "DISABLED";
@@ -173,6 +187,7 @@ int main(int argc, char** argv) {
         {"disabled", disabledOnField()},
         {"autonomous", autonomousRunning()},
         {"bare", bareRobot()},
+        {"stopped", localizationStopped()},
         {"stressed", stressed()},
     };
     const View view;

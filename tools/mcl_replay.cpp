@@ -30,6 +30,8 @@ bool parseFloat(const std::string &value, float &output) {
 void usage(const char *program) {
     std::cerr << "usage: " << program
               << " TRACE.csv MIN_X MAX_X MIN_Y MAX_Y X:Y:YAW_DEG[:MIN:MAX:CONF] ...\n"
+              << "YAW_DEG: sensor yaw in degrees clockwise from robot forward "
+                 "(front 0, right 90, back 180, left -90)\n"
               << "CSV: timestamp_ms,odom_x,odom_y,compass_heading_deg,range_in,confidence,...\n";
 }
 
@@ -59,13 +61,11 @@ int main(int argc, char **argv) {
             return EXIT_FAILURE;
         }
         odyssey::mcl::SensorModel sensor;
-        float yawDegrees;
         if (!parseFloat(fields[0], sensor.offsetX) || !parseFloat(fields[1], sensor.offsetY) ||
-            !parseFloat(fields[2], yawDegrees)) {
+            !parseFloat(fields[2], sensor.yawDegrees)) {
             usage(argv[0]);
             return EXIT_FAILURE;
         }
-        sensor.yaw = yawDegrees * kPi / 180.0f;
         if (fields.size() == 6) {
             float confidence;
             if (!parseFloat(fields[3], sensor.minimumRange) ||

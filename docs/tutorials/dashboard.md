@@ -55,8 +55,11 @@ description is optional.
 
 Either way the list wraps around from the last auton to the first. If a micro
 SD card is inserted, the selection is saved to `odyssey_auton.txt` and restored
-by name after a restart, so a brownout or program restart between matches
-doesn't silently switch your auton.
+after a restart, so a brownout or program restart between matches doesn't
+silently switch your auton. The position in the list is saved along with the
+name, so two autons with the same name (a red and a blue "Rush") restore
+correctly. If you reorder or rename autons, a saved selection falls back to the
+first auton with its name.
 
 ## Reading the screen
 
@@ -82,7 +85,8 @@ faces (`FRONT`, `RIGHT`, `BACK`, `LEFT`, numbered if two face the same way):
 | --- | --- |
 | `OK` | the filter used the reading |
 | `GATED`, `ANGLE`, `CORNER`, ... | the filter rejected it, and why (see the [rejection reasons](../explanation/kalman-filter.md#gating)) |
-| *(range only)* | a reading the filter hasn't judged: localization is off or `telemetryEnabled` is false |
+| *(range only)* | a reading the filter hasn't judged: localization is off, `telemetryEnabled` is false, or the sensor is disabled (`model.enabled = false`) |
+| `--` *(no range)* | localization isn't running (never started, or stopped), so the dashboard doesn't read the sensors |
 | `NO OBJECT` | nothing within the sensor's range |
 | `OFFLINE` | the sensor can't be read; check its cable and port |
 
@@ -106,7 +110,12 @@ odyssey::startDashboard(autons, {
 });
 ```
 
-`pauseDashboard()` stops drawing and input so you can use the screen yourself;
+`pauseDashboard()` stops drawing and input so you can use the screen yourself.
+It waits for the dashboard to finish the frame in progress, so you can draw as
+soon as it returns. If the auton was showing on the controller, the dashboard
+clears those two lines first (this can take about a quarter of a second); the
+call gives up after half a second if the dashboard doesn't answer. It holds
+nothing while it waits, so it is safe to call from any competition task.
 `resumeDashboard()` brings it back. `getSelectedAuton()` and `selectAuton(i)`
 read and set the selection from code.
 

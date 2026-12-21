@@ -8,6 +8,14 @@
 
 #include "odyssey/pose.hpp"
 
+/**
+ * Units. Configuration angles (sensor yaw, sigmas, tolerances) are in
+ * degrees, like the rest of the user-facing API. Poses and filter state
+ * (Particle, Estimate, OdometryDelta, the Pose given to castRay) are in
+ * inches and math-frame radians (0 = +x, counterclockwise positive), the
+ * same as getPose(true). Each filter converts its configuration once, when
+ * it is constructed.
+ */
 namespace odyssey::mcl {
 
 /** A weighted hypothesis of the robot pose. Angles are math-frame radians. */
@@ -38,8 +46,11 @@ struct SensorModel {
     float offsetX = 0;
     /** sensor origin forward from robot center, inches */
     float offsetY = 0;
-    /** sensor yaw counterclockwise from robot forward, radians */
-    float yaw = 0;
+    /**
+     * sensor yaw in compass degrees, clockwise from robot forward: front 0,
+     * right 90, back 180, left -90 (270 also works)
+     */
+    float yawDegrees = 0;
     float minimumRange = 0.8f;
     float maximumRange = 78.0f;
     /** confidence is ignored below confidenceMinimumRange */
@@ -66,9 +77,17 @@ struct OdometryDelta {
     float forward = 0;
     /** displacement along the starting rightward axis, inches */
     float rightward = 0;
-    /** heading change, radians counterclockwise */
+    /** heading change, math radians counterclockwise */
     float theta = 0;
 };
+
+/**
+ * The sensor's yaw as a math-frame offset: radians counterclockwise from
+ * robot forward. Add it to the pose's math-radian theta to get the ray
+ * direction. This is the negated, converted yaw, so a sensor facing right
+ * (yaw 90) gives -pi/2.
+ */
+float sensorYawRadians(const SensorModel &sensor);
 
 /** The OdometryDelta that moves `previous` to `current` (math-frame poses). */
 OdometryDelta deltaBetween(const Pose &previous, const Pose &current);
@@ -76,12 +95,12 @@ OdometryDelta deltaBetween(const Pose &previous, const Pose &current);
 struct MotionNoise {
     /** translation sigma per inch translated */
     float translationFromTranslation = 0.025f;
-    /** translation sigma in inches per radian rotated */
-    float translationFromRotation = 0.15f;
-    /** rotation sigma per radian rotated */
+    /** translation sigma in inches per degree rotated */
+    float translationFromRotationDegrees = 0.00262f;
+    /** rotation sigma per degree rotated (dimensionless: degrees per degree) */
     float rotationFromRotation = 0.04f;
-    /** rotation sigma in radians per inch translated */
-    float rotationFromTranslation = 0.002f;
+    /** rotation sigma in degrees per inch translated */
+    float rotationFromTranslationDegrees = 0.115f;
 };
 
 struct MeasurementModel {
@@ -93,19 +112,19 @@ struct MeasurementModel {
     std::size_t minimumValidSensors = 2;
 };
 
-/** Filter parameters. All distances are inches and all angles are radians. */
+/** Filter parameters. All distances are inches and all angles are degrees. */
 struct Config {
     std::size_t particleCount = 500;
     std::uint32_t randomSeed = 1;
     float initialSigmaX = 1.0f;
     float initialSigmaY = 1.0f;
-    float initialSigmaTheta = 0.035f;
+    float initialSigmaThetaDegrees = 2.0f;
     MotionNoise motionNoise;
     MeasurementModel measurement;
     float resampleEffectiveSampleSizeRatio = 0.5f;
     float rougheningSigmaX = 0.03f;
     float rougheningSigmaY = 0.03f;
-    float rougheningSigmaTheta = 0.001f;
+    float rougheningSigmaThetaDegrees = 0.057f;
 };
 
 enum class ObservationRejection {
@@ -135,7 +154,7 @@ struct Estimate {
     Pose pose;
     float varianceX = 0;
     float varianceY = 0;
-    /** circular standard deviation, radians */
+    /** circular standard deviation, math radians */
     float sigmaTheta = 0;
 };
 
@@ -205,6 +224,7 @@ class Filter {
 
     const std::vector<Particle> &particles() const;
     const std::vector<ObservationResult> &observationResults() const;
+    /** The configuration as given, in degrees. */
     const Config &config() const;
 
     /** Deterministic O(N) systematic resampling of the current particles. */
@@ -212,6 +232,11 @@ class Filter {
 
     private:
     Config config_;
+    /** config_'s angles converted to the radians the math uses */
+    float initialSigmaThetaRadians_ = 0;
+    float rougheningSigmaThetaRadians_ = 0;
+    float translationFromRotationPerRadian_ = 0;
+    float rotationFromTranslationRadians_ = 0;
     FieldModel field_;
     std::vector<SensorModel> sensors_;
     std::vector<Particle> particles_;

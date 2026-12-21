@@ -8,14 +8,14 @@
 
 #include "dashboardview.hpp"
 #include "framebuffer.hpp"
+#include "localizationinternal.hpp"
 #include "odyssey/dashboard.hpp"
 #include "odyssey/localization.hpp"
 #include "odyssey/util.hpp"
-#include "pros/distance.hpp"
-#include "pros/error.h"
 #include "pros/misc.hpp"
 #include "pros/rtos.hpp"
 #include "pros/screen.hpp"
+#include "selectionfile.hpp"
 
 // ----------------------------------------------------------------------------
 // The brain-screen dashboard: a low-priority task that gathers robot state
@@ -29,14 +29,17 @@ namespace odyssey {
 namespace {
 
 constexpr std::uint32_t kInputPeriodMs = 20;
-constexpr std::uint32_t kConfigRefreshMs = 1000;
 // the controller screen drops writes closer together than ~50 ms
 constexpr std::uint32_t kControllerWriteGapMs = 100;
+// after our last controller write, before the caller of pauseDashboard() can write its own
+constexpr std::uint32_t kControllerSettleMs = 50;
+// pauseDashboard() gives up waiting for the task after this long
+constexpr std::uint32_t kPauseTimeoutMs = 500;
+constexpr std::uint32_t kPausePollMs = 5;
 constexpr std::size_t kControllerColumns = 15;
 constexpr int kControllerLines = 2;
-constexpr std::int32_t kNoObjectDistance = 9999;
-constexpr float kMillimetersPerInch = 25.4f;
 constexpr const char* kSelectionFile = "/usd/odyssey_auton.txt";
+constexpr std::size_t kSelectionFileBytes = 1024;
 
 // written once by startDashboard before the task starts, then read-only
 std::atomic<AutonSelector*> selectorPointer {nullptr};
@@ -45,18 +48,32 @@ dashboard::View* view = nullptr;
 dashboard::Framebuffer* framebuffer = nullptr;
 pros::Task* dashboardTask = nullptr;
 std::atomic<bool> active {false};
+// pauseDashboard() hands work to the task without sharing a lock: it counts a
+// request, and the task, which does every controller-screen write itself,
+// publishes the last request it has honored. A caller that is deleted mid-wait
+// leaves nothing behind.
+std::atomic<std::uint32_t> pauseRequested {0};
+std::atomic<std::uint32_t> pauseAcknowledged {0};
+// true between the end of a paused iteration (controller released) and the
+// start of the next, so a repeated pause can return without waiting
+std::atomic<bool> idle {false};
+// the dashboard task's own handle, set when it starts
+std::atomic<pros::task_t> dashboardHandle {nullptr};
 
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
 
-// state owned by the dashboard task
+// state owned by the dashboard task: only dashboardLoop and what it calls touch these
 std::optional<LocalizationConfig> localizationConfig;
-std::uint32_t lastConfigRefreshMs = 0;
+// the generation localizationConfig was copied at (see localizationinternal.hpp)
+std::uint32_t configCopyGeneration = 0;
 std::int32_t lastPressCount = 0;
 bool previousLeft = false;
 bool previousRight = false;
 std::string controllerSent[kControllerLines];
 bool controllerOwned = false;
 std::uint32_t lastControllerWriteMs = 0;
+// set when the screen was left to someone else: redraw and ignore presses made meanwhile
+bool resumePending = true;
 
 /** autonomous is running under competition control: the selection is frozen */
 bool selectionLocked() {
@@ -77,12 +94,15 @@ void restoreSelection(AutonSelector& selector) {
     if (!pros::usd::is_installed()) return;
     std::FILE* file = std::fopen(kSelectionFile, "r");
     if (file == nullptr) return;
-    char name[128] = {};
-    if (std::fgets(name, sizeof(name), file) != nullptr) {
-        name[std::strcspn(name, "\r\n")] = '\0';
-        selector.select(std::string(name));
-    }
+    // a name plus an index fits easily; anything longer isn't ours
+    char buffer[kSelectionFileBytes] = {};
+    const std::size_t length = std::fread(buffer, 1, sizeof(buffer) - 1, file);
     std::fclose(file);
+
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i < selector.size(); i++) names.push_back(selector.at(i).name);
+    const std::optional<std::size_t> index = selectionfile::resolve(std::string(buffer, length), names);
+    if (index) selector.select(*index);
 }
 
 void saveSelection(const AutonSelector& selector) {
@@ -90,8 +110,9 @@ void saveSelection(const AutonSelector& selector) {
     if (!dashboardConfig.rememberSelection || auton == nullptr || !pros::usd::is_installed()) return;
     std::FILE* file = std::fopen(kSelectionFile, "w");
     if (file == nullptr) return;
-    std::fputs(auton->name.c_str(), file);
-    std::fputc('\n', file);
+    // the index tells apart autons that share a name
+    const std::string contents = selectionfile::format(auton->name, selector.selectedIndex());
+    std::fputs(contents.c_str(), file);
     std::fclose(file);
 }
 
@@ -166,6 +187,28 @@ void updateControllerScreen(const AutonSelector& selector, std::uint32_t nowMs) 
         controllerOwned = false; // cleared; leave the controller screen to the user
 }
 
+/**
+ * Blank the lines the dashboard wrote and give the controller screen back.
+ * Blocks the dashboard task (about 250 ms at worst) to keep the controller's
+ * write gap, so whoever paused the dashboard can write its own text as soon
+ * as the pause is acknowledged. Runs only on the dashboard task.
+ */
+void releaseControllerScreen() {
+    if (!controllerOwned) return;
+    const std::string blank = controllerLine("");
+    for (int line = 0; line < kControllerLines; line++) {
+        if (controllerSent[line].empty() || controllerSent[line] == blank) continue; // nothing there
+        const std::uint32_t sinceWriteMs = pros::millis() - lastControllerWriteMs;
+        if (sinceWriteMs < kControllerWriteGapMs) pros::delay(kControllerWriteGapMs - sinceWriteMs);
+        controller.clear_line(static_cast<std::uint8_t>(line));
+        lastControllerWriteMs = pros::millis();
+    }
+    if (pros::millis() - lastControllerWriteMs < kControllerSettleMs)
+        pros::delay(kControllerSettleMs);
+    controllerOwned = false;
+    for (std::string& sent : controllerSent) sent.clear();
+}
+
 // ---------------------------------------------------------------------------
 // snapshot
 // ---------------------------------------------------------------------------
@@ -206,24 +249,48 @@ const char* rejectionLabel(mcl::ObservationRejection rejection) {
     return "?";
 }
 
-/** name a sensor by the way it faces: FRONT, LEFT, BACK or RIGHT */
-std::string directionLabel(float yaw) {
-    const float wrapped = mcl::wrapAngle(yaw);
-    const float quarter = static_cast<float>(M_PI) / 4;
-    if (std::fabs(wrapped) < quarter) return "FRONT";
-    if (wrapped >= quarter && wrapped < 3 * quarter) return "LEFT";
-    if (wrapped <= -quarter && wrapped > -3 * quarter) return "RIGHT";
-    return "BACK";
+dashboard::SensorSample toSample(const DistanceReading& reading) {
+    dashboard::SensorSample sample;
+    switch (reading.state) {
+        case DistanceReading::State::Offline: sample.kind = dashboard::SensorSample::Kind::Offline; break;
+        case DistanceReading::State::NoObject: sample.kind = dashboard::SensorSample::Kind::NoObject; break;
+        case DistanceReading::State::Valid:
+            sample.kind = dashboard::SensorSample::Kind::Distance;
+            sample.inches = reading.inches;
+            break;
+    }
+    return sample;
 }
 
 void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
-                const LocalizationStatus& status, const Pose& pose) {
+                std::uint32_t configGeneration, const LocalizationStatus& status, const Pose& pose) {
     // label by direction, numbering duplicates ("FRONT 1", "FRONT 2")
     std::vector<std::string> labels;
     for (const DistanceSensorConfig& sensor : config.distanceSensors)
-        labels.push_back(directionLabel(sensor.model.yaw));
+        labels.push_back(dashboard::directionLabel(sensor.model.yawDegrees));
     const bool judged = status.state != LocalizationState::UNINITIALIZED &&
                         status.mode != LocalizationMode::DISABLED;
+    // With telemetry the status holds the exact raw reading the filter judged
+    // for each sensor; show that beside its verdict. Only rows without one
+    // (telemetry off, or a sensor disabled in its model, which the service
+    // never reads) need a live reading, taken through the localization
+    // service: it only touches the sensors while it runs, so the devices may
+    // be gone once it has been stopped.
+    const std::size_t judgedCount =
+        judged ? std::min(status.sensors.size(), config.distanceSensors.size()) : 0;
+    const auto filterRead = [&](std::size_t i) {
+        return i < judgedCount && status.sensors[i].rejection != mcl::ObservationRejection::DISABLED;
+    };
+    bool needLive = false;
+    for (std::size_t i = 0; i < config.distanceSensors.size(); i++)
+        if (!filterRead(i)) needLive = true;
+    std::vector<DistanceReading> readings;
+    if (needLive) {
+        std::uint32_t readingsGeneration = 0;
+        readLocalizationDistances(readings, readingsGeneration);
+        // readings from another configuration would be labeled with the wrong sensors
+        if (readingsGeneration != configGeneration) readings.clear();
+    }
 
     for (std::size_t i = 0; i < config.distanceSensors.size(); i++) {
         const DistanceSensorConfig& sensor = config.distanceSensors[i];
@@ -235,25 +302,23 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
             readout.label += " " + std::to_string(ordinal);
         }
 
-        const std::int32_t raw = sensor.device != nullptr ? sensor.device->get() : PROS_ERR;
-        if (raw == PROS_ERR) {
-            readout.health = dashboard::SensorHealth::Offline;
-        } else if (raw == kNoObjectDistance || raw < 0) {
-            readout.health = dashboard::SensorHealth::NoObject;
-        } else {
-            readout.rangeInches = raw / kMillimetersPerInch;
-            readout.health = dashboard::SensorHealth::Raw;
-            if (judged && i < status.sensors.size()) {
-                const mcl::ObservationRejection rejection = status.sensors[i].rejection;
-                readout.health = rejection == mcl::ObservationRejection::NONE
-                                     ? dashboard::SensorHealth::Accepted
-                                     : dashboard::SensorHealth::Rejected;
-                readout.verdict = rejectionLabel(rejection);
-            }
+        dashboard::SensorEvidence evidence;
+        if (filterRead(i)) {
+            evidence.judged = toSample(interpretDistance(status.sensors[i].rawRangeMm));
+            evidence.accepted = status.sensors[i].rejection == mcl::ObservationRejection::NONE;
+            evidence.verdict = rejectionLabel(status.sensors[i].rejection);
+        } else if (i < readings.size()) {
+            evidence.live = toSample(readings[i]);
+        }
+        dashboard::chooseSensorReading(readout, evidence);
+
+        if (readout.health == dashboard::SensorHealth::Raw ||
+            readout.health == dashboard::SensorHealth::Accepted ||
+            readout.health == dashboard::SensorHealth::Rejected) {
             // the ray from the sensor's mount, in the field frame
             const float cosine = std::cos(pose.theta);
             const float sine = std::sin(pose.theta);
-            const float direction = pose.theta + sensor.model.yaw;
+            const float direction = pose.theta + mcl::sensorYawRadians(sensor.model);
             readout.originX = pose.x + sensor.model.offsetY * cosine + sensor.model.offsetX * sine;
             readout.originY = pose.y + sensor.model.offsetY * sine - sensor.model.offsetX * cosine;
             readout.endX = readout.originX + readout.rangeInches * std::cos(direction);
@@ -281,18 +346,27 @@ dashboard::Snapshot gatherSnapshot(const AutonSelector& selector) {
 
     if (localizationConfig) {
         const LocalizationStatus status = getLocalizationStatus();
-        snapshot.localizationConfigured = true;
-        snapshot.estimator =
-            localizationConfig->estimator == LocalizationEstimator::KALMAN ? "KALMAN" : "MCL";
-        snapshot.mode = modeLabel(status.mode);
-        snapshot.state = stateLabel(status.state);
-        snapshot.tracking = status.state == LocalizationState::TRACKING;
-        if (status.state != LocalizationState::UNINITIALIZED) {
-            snapshot.positionSigma = std::sqrt(std::max(status.varianceX, status.varianceY));
-            snapshot.odometryOffset = status.odometryToLocalizedDistance;
+        // The service's configuration only changes while it is stopped, and a
+        // status is published only by the running service (stopping replaces it
+        // with an idle one). So if the generation is still the copy's after the
+        // status was read, the status was published under this configuration;
+        // otherwise skip localization for this frame and refetch on the next.
+        if (localizationConfigGeneration() != configCopyGeneration) {
+            localizationConfig.reset();
+        } else {
+            snapshot.localizationConfigured = true;
+            snapshot.estimator =
+                localizationConfig->estimator == LocalizationEstimator::KALMAN ? "KALMAN" : "MCL";
+            snapshot.mode = modeLabel(status.mode);
+            snapshot.state = stateLabel(status.state);
+            snapshot.tracking = status.state == LocalizationState::TRACKING;
+            if (status.state != LocalizationState::UNINITIALIZED) {
+                snapshot.positionSigma = std::sqrt(std::max(status.varianceX, status.varianceY));
+                snapshot.odometryOffset = status.odometryToLocalizedDistance;
+            }
+            snapshot.field = localizationConfig->field.segments;
+            addSensors(snapshot, *localizationConfig, configCopyGeneration, status, pose);
         }
-        snapshot.field = localizationConfig->field.segments;
-        addSensors(snapshot, *localizationConfig, status, pose);
     }
 
     snapshot.autonCount = selector.size();
@@ -315,20 +389,38 @@ void dashboardLoop() {
     std::size_t lastIndex = selector.selectedIndex();
     std::uint32_t lastRenderMs = 0;
     bool renderNow = true;
-    bool wasActive = false;
+    dashboardHandle.store(pros::c::task_get_current());
     std::uint32_t wake = pros::millis();
     while (true) {
-        const std::uint32_t nowMs = pros::millis();
-        if (active.load()) {
-            if (!wasActive) {
+        // Clear idle before reading active: a pause that still sees idle set
+        // stored active == false first, so this iteration sees it. Read the
+        // request count before active: a request counted after we saw
+        // active == true is then acknowledged on the next iteration.
+        idle.store(false);
+        const std::uint32_t requested = pauseRequested.load();
+        const bool paused = !active.load();
+        if (paused || requested != pauseAcknowledged.load()) {
+            // A frame is never in flight here (each runs inside one
+            // iteration), so once this is acknowledged nothing of ours is
+            // drawn until resumeDashboard(). Also acknowledged when a resume
+            // already followed the pause: the caller must not time out.
+            releaseControllerScreen();
+            resumePending = true; // redraw once resumed: the screen was the caller's meanwhile
+            pauseAcknowledged.store(requested);
+            if (paused) idle.store(true);
+        }
+        if (!paused) {
+            const std::uint32_t nowMs = pros::millis(); // after any release: it blocks
+            if (resumePending) {
                 // ignore presses made while paused
                 lastPressCount = pros::screen::touch_status().press_count;
                 renderNow = true;
+                resumePending = false;
             }
-            if (!localizationConfig || nowMs - lastConfigRefreshMs >= kConfigRefreshMs) {
-                localizationConfig = getLocalizationConfig();
-                lastConfigRefreshMs = nowMs;
-            }
+            // Refetch the copy only when the service was reconfigured. The
+            // generation is an atomic, so checking it every frame is cheap.
+            if (!localizationConfig || configCopyGeneration != localizationConfigGeneration())
+                localizationConfig = getLocalizationConfigWithGeneration(configCopyGeneration);
             pollTouch(selector);
             pollController(selector);
 
@@ -349,7 +441,6 @@ void dashboardLoop() {
             }
             updateControllerScreen(selector, nowMs);
         }
-        wasActive = active.load();
         pros::Task::delay_until(&wake, kInputPeriodMs);
     }
 }
@@ -388,7 +479,27 @@ bool selectAuton(std::size_t index) {
     return selector != nullptr && selector->select(index);
 }
 
-void pauseDashboard() { active.store(false); }
+void pauseDashboard() {
+    if (selectorPointer.load() == nullptr) return; // never started
+    active.store(false);
+    // the dashboard task would only wait on itself
+    if (pros::c::task_get_current() == dashboardHandle.load()) return;
+    // Already paused with the controller released, and the task's next
+    // iteration will see active == false: nothing left to wait for. Read
+    // after the store above (both sequentially consistent), so a repeated
+    // call costs nothing.
+    if (idle.load()) return;
+    // The task finishes a frame in flight, then clears the controller lines it
+    // wrote and acknowledges this request. Nothing is held while waiting, so
+    // a caller deleted here (a competition task on a mode change) strands
+    // nothing, and the timeout means a stuck task cannot hang the caller.
+    const std::uint32_t request = pauseRequested.fetch_add(1) + 1;
+    const std::uint32_t startMs = pros::millis();
+    // signed difference, so the counter may wrap
+    while (static_cast<std::int32_t>(pauseAcknowledged.load() - request) < 0 &&
+           pros::millis() - startMs < kPauseTimeoutMs)
+        pros::delay(kPausePollMs);
+}
 
 void resumeDashboard() {
     if (selectorPointer.load() != nullptr) active.store(true);

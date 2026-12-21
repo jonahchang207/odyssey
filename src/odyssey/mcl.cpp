@@ -10,6 +10,7 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kTwoPi = 2.0f * kPi;
+constexpr float kRadiansPerDegree = kPi / 180.0f;
 constexpr float kRayEpsilon = 1.0e-6f;
 
 float cross(float ax, float ay, float bx, float by) { return ax * by - ay * bx; }
@@ -41,6 +42,8 @@ float wrapAngle(float angle) {
 
 float shortestAngleDifference(float target, float current) { return wrapAngle(target - current); }
 
+float sensorYawRadians(const SensorModel &sensor) { return -sensor.yawDegrees * kRadiansPerDegree; }
+
 OdometryDelta deltaBetween(const Pose &previous, const Pose &current) {
     // project the field displacement onto the starting forward (cos, sin) and
     // rightward (sin, -cos) axes
@@ -66,7 +69,7 @@ RayHit castRay(const Pose &pose, const SensorModel &sensor, const FieldModel &fi
     const float sinTheta = std::sin(pose.theta);
     const float originX = pose.x + sensor.offsetY * cosTheta + sensor.offsetX * sinTheta;
     const float originY = pose.y + sensor.offsetY * sinTheta - sensor.offsetX * cosTheta;
-    const float rayTheta = pose.theta + sensor.yaw;
+    const float rayTheta = pose.theta + sensorYawRadians(sensor);
     const float directionX = std::cos(rayTheta);
     const float directionY = std::sin(rayTheta);
 
@@ -208,7 +211,13 @@ Estimate weightedEstimate(const std::vector<Particle> &particles) {
 }
 
 Filter::Filter(Config config, FieldModel field, std::vector<SensorModel> sensors)
-    : config_(config), field_(std::move(field)), sensors_(std::move(sensors)),
+    : config_(config), initialSigmaThetaRadians_(config.initialSigmaThetaDegrees * kRadiansPerDegree),
+      rougheningSigmaThetaRadians_(config.rougheningSigmaThetaDegrees * kRadiansPerDegree),
+      translationFromRotationPerRadian_(config.motionNoise.translationFromRotationDegrees /
+                                        kRadiansPerDegree),
+      rotationFromTranslationRadians_(config.motionNoise.rotationFromTranslationDegrees *
+                                      kRadiansPerDegree),
+      field_(std::move(field)), sensors_(std::move(sensors)),
       random_(config.randomSeed == 0 ? 1 : config.randomSeed) {
     if (config_.particleCount == 0)
         config_.particleCount = 1;
@@ -234,7 +243,7 @@ void Filter::initialize(const Pose &mean) {
     for (Particle &particle : particles_) {
         particle.pose.x = mean.x + gaussian(config_.initialSigmaX);
         particle.pose.y = mean.y + gaussian(config_.initialSigmaY);
-        particle.pose.theta = wrapAngle(mean.theta + gaussian(config_.initialSigmaTheta));
+        particle.pose.theta = wrapAngle(mean.theta + gaussian(initialSigmaThetaRadians_));
         particle.weight = uniformWeight;
     }
     estimate_ = weightedEstimate(particles_);
@@ -245,10 +254,10 @@ void Filter::predict(const OdometryDelta &delta) {
     const float rotationMagnitude = std::fabs(delta.theta);
     const float translationSigma =
         std::fabs(config_.motionNoise.translationFromTranslation) * translation +
-        std::fabs(config_.motionNoise.translationFromRotation) * rotationMagnitude;
+        std::fabs(translationFromRotationPerRadian_) * rotationMagnitude;
     const float rotationSigma =
         std::fabs(config_.motionNoise.rotationFromRotation) * rotationMagnitude +
-        std::fabs(config_.motionNoise.rotationFromTranslation) * translation;
+        std::fabs(rotationFromTranslationRadians_) * translation;
 
     for (Particle &particle : particles_) {
         const float noisyForward = delta.forward + gaussian(translationSigma);
@@ -381,7 +390,7 @@ void Filter::systematicResample() {
         scratch_[outputIndex].pose.x += gaussian(config_.rougheningSigmaX);
         scratch_[outputIndex].pose.y += gaussian(config_.rougheningSigmaY);
         scratch_[outputIndex].pose.theta =
-            wrapAngle(scratch_[outputIndex].pose.theta + gaussian(config_.rougheningSigmaTheta));
+            wrapAngle(scratch_[outputIndex].pose.theta + gaussian(rougheningSigmaThetaRadians_));
         scratch_[outputIndex].weight = uniformWeight;
     }
     particles_.swap(scratch_);
