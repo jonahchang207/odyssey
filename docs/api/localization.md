@@ -81,6 +81,14 @@ clockwise of odometry.
 shadow modes, or raw odometry composed with the latest accepted field-to-odometry
 correction in correction mode.
 
+In `CORRECTION` mode the driving pose only follows a Kalman re-acquisition
+(after a collision, say) up to `CorrectionConfig::maximumTranslationCorrection`
+(default 8 in): the service rejects any update whose estimate is further than
+that from the pose it is currently driving, and keeps the correction already in
+force. Raise it if collisions bigger than that should be corrected
+automatically. `SHADOW` mode and `getLocalizedPose` always show the recovered
+estimate.
+
 ## Configuration types
 
 `LocalizationConfig` centralizes the estimator choice, update period, static

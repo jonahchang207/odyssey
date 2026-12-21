@@ -80,7 +80,11 @@ struct Config {
      * e.g. after a collision. This relies on the map holding only surfaces
      * the sensors see at their mounting height: a low element they can see
      * over makes readings longer than the map predicts. The jump is not
-     * limited by maximumResidual, and heading is never moved.
+     * limited by maximumResidual, and heading is never moved. In CORRECTION
+     * mode the driving pose only follows a recovery up to
+     * CorrectionConfig::maximumTranslationCorrection (the localization service
+     * rejects a correction further than that from the current output); SHADOW
+     * mode always shows the recovered estimate.
      *
      * A long reading gated within maximumResidual while nothing at all fused
      * also counts, but only widens the uncertainty. Without a pair of facing

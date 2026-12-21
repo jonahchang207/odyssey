@@ -275,6 +275,18 @@ second wall to measure a shift against. A lone long reading while the other
 walls agree, such as a person standing just outside the field, counts for
 nothing.
 
+!!! note "CORRECTION mode only follows recoveries up to 8 in"
+    The localization service compares the filter's estimate with the pose it
+    is currently driving (raw odometry plus the correction in force) and
+    rejects the update, as `EXCESSIVE_TRANSLATION_CORRECTION`, when they are
+    further apart than `correction.maximumTranslationCorrection` (default
+    8 in). The existing correction stays in force. So after a 14 in collision
+    the filter re-acquires, `getLocalizedPose` and `SHADOW` mode show the
+    recovered estimate, but in `CORRECTION` mode the driving pose stays on
+    the wrong odometry. This is the service's safety gate, not a filter
+    limit; raise it if collisions bigger than that should be corrected
+    automatically.
+
 !!! note "Needs two facing sensors in range"
     Without a pair of facing sensors that can both see their walls from the
     true position, a shift beyond `maximumResidual` cannot be recovered
