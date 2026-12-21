@@ -3,12 +3,18 @@
 
 #include "odyssey/trackingwheel.hpp"
 #include "pros/error.h"
+#include "pros/rtos.hpp"
 
 namespace odyssey {
 
 // returned when a sensor can't be read, so an unplugged sensor's PROS_ERR
 // (INT32_MAX) is never mistaken for ~400,000 inches of travel
 static constexpr float READ_FAILED = std::numeric_limits<float>::quiet_NaN();
+
+// guards every drive-motor wheel's MotorTravel. The odometry task and a user
+// task (telemetry, reset) can both reach it. File scope so TrackingWheel
+// stays copyable; contention is rare and the sections are short
+static pros::Mutex motorTravelMutex;
 
 TrackingWheel::TrackingWheel(pros::Rotation* encoder, float wheelDiameter, float offset,
                              float gearRatio)
@@ -44,7 +50,9 @@ void TrackingWheel::reset() {
         case Type::ADI_ENCODER: adiEncoder->reset(); break;
         case Type::MOTOR:
             motors->tare_position_all();
+            motorTravelMutex.take(TIMEOUT_MAX);
             motorTravel.reset();
+            motorTravelMutex.give();
             break;
     }
 }
@@ -73,6 +81,10 @@ float TrackingWheel::getDistanceTraveled() {
             const std::vector<double> positions = motors->get_position_all();
             const std::vector<pros::v5::MotorGears> gearsets = motors->get_gearing_all();
             std::vector<float> distances(positions.size(), READ_FAILED);
+            // a call from any task advances the baselines, which is fine:
+            // MotorTravel's total keeps every change whoever makes the call.
+            // Held only for the state access, not the reads above
+            motorTravelMutex.take(TIMEOUT_MAX);
             for (size_t i = 0; i < positions.size(); i++) {
                 // a PROS_ERR_F position or an invalid gearset is a failed read
                 const bool readable = std::isfinite(positions.at(i)) && i < gearsets.size() &&
@@ -100,7 +112,9 @@ float TrackingWheel::getDistanceTraveled() {
                 distances.at(i) =
                     static_cast<float>(positions.at(i)) * (rpm / cartridgeRpm) * circumference;
             }
-            return motorTravel.update(distances);
+            const float total = motorTravel.update(distances);
+            motorTravelMutex.give();
+            return total;
         }
     }
     return READ_FAILED;
