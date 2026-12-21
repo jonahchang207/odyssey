@@ -111,9 +111,12 @@ odyssey::startDashboard(autons, {
 ```
 
 `pauseDashboard()` stops drawing and input so you can use the screen yourself.
-It waits for a frame in progress, so you can draw as soon as it returns, and if
-the auton was showing on the controller it clears those two lines (this can take
-about a quarter of a second). `resumeDashboard()` brings it back. `getSelectedAuton()` and `selectAuton(i)`
+It waits for the dashboard to finish the frame in progress, so you can draw as
+soon as it returns. If the auton was showing on the controller, the dashboard
+clears those two lines first (this can take about a quarter of a second); the
+call gives up after half a second if the dashboard doesn't answer. It holds
+nothing while it waits, so it is safe to call from any competition task.
+`resumeDashboard()` brings it back. `getSelectedAuton()` and `selectAuton(i)`
 read and set the selection from code.
 
 !!! warning "The dashboard owns the brain screen"

@@ -33,6 +33,9 @@ constexpr std::uint32_t kInputPeriodMs = 20;
 constexpr std::uint32_t kControllerWriteGapMs = 100;
 // after our last controller write, before the caller of pauseDashboard() can write its own
 constexpr std::uint32_t kControllerSettleMs = 50;
+// pauseDashboard() gives up waiting for the task after this long
+constexpr std::uint32_t kPauseTimeoutMs = 500;
+constexpr std::uint32_t kPausePollMs = 5;
 constexpr std::size_t kControllerColumns = 15;
 constexpr int kControllerLines = 2;
 constexpr const char* kSelectionFile = "/usd/odyssey_auton.txt";
@@ -45,16 +48,18 @@ dashboard::View* view = nullptr;
 dashboard::Framebuffer* framebuffer = nullptr;
 pros::Task* dashboardTask = nullptr;
 std::atomic<bool> active {false};
-// held by the dashboard task for each whole iteration (input, render, blit,
-// controller), so pauseDashboard() can wait for a frame in flight. It is the
-// outermost lock: nothing takes it while holding a localization lock
-pros::Mutex frameMutex;
+// pauseDashboard() hands work to the task without sharing a lock: it counts a
+// request, and the task, which does every controller-screen write itself,
+// publishes the last request it has honored. A caller that is deleted mid-wait
+// leaves nothing behind.
+std::atomic<std::uint32_t> pauseRequested {0};
+std::atomic<std::uint32_t> pauseAcknowledged {0};
 // the dashboard task's own handle, set when it starts
 std::atomic<pros::task_t> dashboardHandle {nullptr};
 
 pros::Controller controller(pros::E_CONTROLLER_MASTER);
 
-// state owned by the dashboard task
+// state owned by the dashboard task: only dashboardLoop and what it calls touch these
 std::optional<LocalizationConfig> localizationConfig;
 // the generation localizationConfig was copied at (see localizationinternal.hpp)
 std::uint32_t configCopyGeneration = 0;
@@ -181,8 +186,9 @@ void updateControllerScreen(const AutonSelector& selector, std::uint32_t nowMs) 
 
 /**
  * Blank the lines the dashboard wrote and give the controller screen back.
- * Blocks (about 200 ms at worst) to keep the controller's write gap, so the
- * caller can write its own text as soon as this returns. Frame mutex held.
+ * Blocks the dashboard task (about 250 ms at worst) to keep the controller's
+ * write gap, so whoever paused the dashboard can write its own text as soon
+ * as the pause is acknowledged. Runs only on the dashboard task.
  */
 void releaseControllerScreen() {
     if (!controllerOwned) return;
@@ -376,10 +382,21 @@ void dashboardLoop() {
     dashboardHandle.store(pros::c::task_get_current());
     std::uint32_t wake = pros::millis();
     while (true) {
-        // pauseDashboard() takes this too, so once it returns no frame is in flight
-        frameMutex.take(TIMEOUT_MAX);
-        const std::uint32_t nowMs = pros::millis();
-        if (active.load()) {
+        // Read the request count before active: a request counted after we
+        // saw active == true is then acknowledged on the next iteration.
+        const std::uint32_t requested = pauseRequested.load();
+        const bool paused = !active.load();
+        if (paused || requested != pauseAcknowledged.load()) {
+            // A frame is never in flight here (each runs inside one
+            // iteration), so once this is acknowledged nothing of ours is
+            // drawn until resumeDashboard(). Also acknowledged when a resume
+            // already followed the pause: the caller must not time out.
+            releaseControllerScreen();
+            resumePending = true; // redraw once resumed: the screen was the caller's meanwhile
+            pauseAcknowledged.store(requested);
+        }
+        if (!paused) {
+            const std::uint32_t nowMs = pros::millis(); // after any release: it blocks
             if (resumePending) {
                 // ignore presses made while paused
                 lastPressCount = pros::screen::touch_status().press_count;
@@ -410,7 +427,6 @@ void dashboardLoop() {
             }
             updateControllerScreen(selector, nowMs);
         }
-        frameMutex.give();
         pros::Task::delay_until(&wake, kInputPeriodMs);
     }
 }
@@ -454,12 +470,16 @@ void pauseDashboard() {
     active.store(false);
     // the dashboard task would only wait on itself
     if (pros::c::task_get_current() == dashboardHandle.load()) return;
-    // the task holds this for a whole frame, so taking it waits out a frame
-    // in progress; the next iteration then sees active == false and draws nothing
-    frameMutex.take(TIMEOUT_MAX);
-    releaseControllerScreen();
-    resumePending = true; // redraw once resumed: the screen was the caller's meanwhile
-    frameMutex.give();
+    // The task finishes a frame in flight, then clears the controller lines it
+    // wrote and acknowledges this request. Nothing is held while waiting, so
+    // a caller deleted here (a competition task on a mode change) strands
+    // nothing, and the timeout means a stuck task cannot hang the caller.
+    const std::uint32_t request = pauseRequested.fetch_add(1) + 1;
+    const std::uint32_t startMs = pros::millis();
+    // signed difference, so the counter may wrap
+    while (static_cast<std::int32_t>(pauseAcknowledged.load() - request) < 0 &&
+           pros::millis() - startMs < kPauseTimeoutMs)
+        pros::delay(kPausePollMs);
 }
 
 void resumeDashboard() {
