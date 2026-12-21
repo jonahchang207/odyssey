@@ -92,7 +92,9 @@ class TrackingWheel {
          * later, otherwise it rejoins right away.
          *
          * @return NaN if the sensor can't be read (e.g. it is unplugged).
-         *         For drive motors, NaN only if no motor can be read
+         *         For drive motors, NaN only if no motor could be used
+         *         this call (none readable, or every one that came back
+         *         was having its units set again)
          */
         float getDistanceTraveled();
 

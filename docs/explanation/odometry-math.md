@@ -130,8 +130,9 @@ That's the whole algorithm — about 60 lines of real code.
   encoder restarted: three motors at 200 in become two at 200 and one at 0,
   and the average falls by 67 in while staying a perfectly finite number.
   Instead each motor's change since the last tick is averaged, and a motor
-  that returns only sets a new baseline (after its encoder units are set
-  again), so it can't move the total.
+  that returns only sets a new baseline, so it can't move the total. If it
+  lost its encoder units with its power, they are set again first and it
+  rejoins a tick later.
 - **IMU gaps up to 100 ms are bridged.** One failed IMU read doesn't lose any
   rotation: the next good reading still holds everything the robot turned in
   between, and it is applied on that tick. A longer gap means the IMU

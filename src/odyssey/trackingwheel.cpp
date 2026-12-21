@@ -49,8 +49,10 @@ void TrackingWheel::reset() {
         case Type::ROTATION: rotation->reset_position(); break;
         case Type::ADI_ENCODER: adiEncoder->reset(); break;
         case Type::MOTOR:
-            motors->tare_position_all();
+            // under the lock, so a tick in another task can't read positions
+            // from before the tare and baseline them after the reset
             motorTravelMutex.take(TIMEOUT_MAX);
+            motors->tare_position_all();
             motorTravel.reset();
             motorTravelMutex.give();
             break;
@@ -77,14 +79,17 @@ float TrackingWheel::getDistanceTraveled() {
             // convert each motor to wheel distance, accounting for each
             // motor's cartridge so mixed cartridges still work. Averaging
             // absolute positions jumps when a motor drops out or restarts, so
-            // MotorTravel averages each motor's change instead
+            // MotorTravel averages each motor's change instead.
+            // A call from any task advances the baselines, which is fine:
+            // MotorTravel's total keeps every change whoever makes the call.
+            // The reads are inside the lock too: a reading taken before
+            // another task re-sets a motor's units or tares the wheel would
+            // become a baseline in the wrong units or from before the tare.
+            // They only copy the brain's cached motor state, so it is brief
+            motorTravelMutex.take(TIMEOUT_MAX);
             const std::vector<double> positions = motors->get_position_all();
             const std::vector<pros::v5::MotorGears> gearsets = motors->get_gearing_all();
             std::vector<float> distances(positions.size(), READ_FAILED);
-            // a call from any task advances the baselines, which is fine:
-            // MotorTravel's total keeps every change whoever makes the call.
-            // Held only for the state access, not the reads above
-            motorTravelMutex.take(TIMEOUT_MAX);
             for (size_t i = 0; i < positions.size(); i++) {
                 // a PROS_ERR_F position or an invalid gearset is a failed read
                 const bool readable = std::isfinite(positions.at(i)) && i < gearsets.size() &&
