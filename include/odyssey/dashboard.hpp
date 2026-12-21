@@ -77,7 +77,9 @@ bool selectAuton(std::size_t index);
  * that come too close together); text you write to the controller afterwards
  * stays. The call holds no lock while it waits, so it is safe from a task
  * PROS may delete, and it gives up after half a second rather than hang.
- * The selection is kept. Does nothing before startDashboard(); repeating it
+ * Only a dashboard task starved that long (by a higher-priority task that
+ * never delays) makes it give up, and then one more frame and the controller
+ * clear may still land after it returns. The selection is kept. Does nothing before startDashboard(); repeating it
  * while paused returns at once.
  */
 void pauseDashboard();
