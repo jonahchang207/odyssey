@@ -54,8 +54,11 @@ struct DashboardConfig {
 ```
 
 The dashboard reads the localization configuration (map, sensor devices,
-mounts) through `getLocalizationConfig()` and picks up a configuration made
-after it starts within a second. It runs at `TASK_PRIORITY_DEFAULT - 2`.
+mounts) and picks up a configuration made after it starts, or changed by a
+`stopLocalization()` / `configureLocalization()` / `startLocalization()`
+cycle, on the next frame. A row is never labeled with another configuration's
+sensor: for the frame in which the sensor list changes, localization is shown
+as unavailable. It runs at `TASK_PRIORITY_DEFAULT - 2`.
 
 The dashboard reads the distance sensors only through the running localization
 service, never through the `pros::Distance` pointers in the configuration. While

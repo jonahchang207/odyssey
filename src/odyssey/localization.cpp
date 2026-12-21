@@ -46,6 +46,8 @@ pros::Task *localizationTask = nullptr;
 pros::Mutex serviceMutex;
 pros::Mutex statusMutex;
 std::atomic<bool> configured(false);
+// bumped (under serviceMutex) by every configureLocalization(); 0 before the first
+std::atomic<std::uint32_t> configGeneration(0);
 std::atomic<bool> running(false);
 std::atomic<LocalizationMode> activeMode(LocalizationMode::DISABLED);
 std::atomic<std::uint32_t> activePeriodMs(50);
@@ -392,6 +394,12 @@ bool configureLocalization(const LocalizationConfig &config) {
         config.field.segments.empty())
         return false;
     serviceMutex.take(TIMEOUT_MAX);
+    // start may have won the lock after the check above; the configuration
+    // only ever changes while the service is stopped
+    if (running.load()) {
+        serviceMutex.give();
+        return false;
+    }
     std::vector<mcl::SensorModel> models;
     models.reserve(config.distanceSensors.size());
     for (const DistanceSensorConfig &sensor : config.distanceSensors)
@@ -401,6 +409,7 @@ bool configureLocalization(const LocalizationConfig &config) {
     particleFilter = nullptr;
     kalmanFilter = nullptr;
     serviceConfig = config;
+    configGeneration.fetch_add(1);
     if (kalman)
         kalmanFilter = new ekf::Filter(config.kalman, config.field, std::move(models));
     else
@@ -415,13 +424,22 @@ bool configureLocalization(const LocalizationConfig &config) {
 }
 
 std::optional<LocalizationConfig> getLocalizationConfig() {
+    std::uint32_t generation = 0;
+    return getLocalizationConfigWithGeneration(generation);
+}
+
+std::optional<LocalizationConfig> getLocalizationConfigWithGeneration(std::uint32_t &generation) {
+    generation = 0;
     if (!configured.load())
         return std::nullopt;
     serviceMutex.take(TIMEOUT_MAX);
     LocalizationConfig copy = serviceConfig;
+    generation = configGeneration.load(); // the copy and its generation, under one lock
     serviceMutex.give();
     return copy;
 }
+
+std::uint32_t localizationConfigGeneration() { return configGeneration.load(); }
 
 bool startLocalization() {
     if (!configured.load() || running.load())
@@ -475,8 +493,9 @@ DistanceReading interpretDistance(std::int32_t rawMillimeters) {
     return reading;
 }
 
-bool readLocalizationDistances(std::vector<DistanceReading>& readings) {
+bool readLocalizationDistances(std::vector<DistanceReading>& readings, std::uint32_t& generation) {
     readings.clear();
+    generation = 0;
     serviceMutex.take(TIMEOUT_MAX);
     if (!running.load()) {
         serviceMutex.give();
@@ -485,6 +504,7 @@ bool readLocalizationDistances(std::vector<DistanceReading>& readings) {
     for (const DistanceSensorConfig &sensor : serviceConfig.distanceSensors)
         readings.push_back(sensor.device != nullptr ? interpretDistance(sensor.device->get())
                                                     : DistanceReading());
+    generation = configGeneration.load();
     serviceMutex.give();
     return true;
 }

@@ -29,7 +29,6 @@ namespace odyssey {
 namespace {
 
 constexpr std::uint32_t kInputPeriodMs = 20;
-constexpr std::uint32_t kConfigRefreshMs = 1000;
 // the controller screen drops writes closer together than ~50 ms
 constexpr std::uint32_t kControllerWriteGapMs = 100;
 // after our last controller write, before the caller of pauseDashboard() can write its own
@@ -57,7 +56,8 @@ pros::Controller controller(pros::E_CONTROLLER_MASTER);
 
 // state owned by the dashboard task
 std::optional<LocalizationConfig> localizationConfig;
-std::uint32_t lastConfigRefreshMs = 0;
+// the generation localizationConfig was copied at (see localizationinternal.hpp)
+std::uint32_t configCopyGeneration = 0;
 std::int32_t lastPressCount = 0;
 bool previousLeft = false;
 bool previousRight = false;
@@ -254,7 +254,7 @@ dashboard::SensorSample toSample(const DistanceReading& reading) {
 }
 
 void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
-                const LocalizationStatus& status, const Pose& pose) {
+                std::uint32_t configGeneration, const LocalizationStatus& status, const Pose& pose) {
     // label by direction, numbering duplicates ("FRONT 1", "FRONT 2")
     std::vector<std::string> labels;
     for (const DistanceSensorConfig& sensor : config.distanceSensors)
@@ -269,7 +269,12 @@ void addSensors(dashboard::Snapshot& snapshot, const LocalizationConfig& config,
     const std::size_t judgedCount =
         judged ? std::min(status.sensors.size(), config.distanceSensors.size()) : 0;
     std::vector<DistanceReading> readings;
-    if (judgedCount < config.distanceSensors.size()) readLocalizationDistances(readings);
+    if (judgedCount < config.distanceSensors.size()) {
+        std::uint32_t readingsGeneration = 0;
+        readLocalizationDistances(readings, readingsGeneration);
+        // readings from another configuration would be labeled with the wrong sensors
+        if (readingsGeneration != configGeneration) readings.clear();
+    }
 
     for (std::size_t i = 0; i < config.distanceSensors.size(); i++) {
         const DistanceSensorConfig& sensor = config.distanceSensors[i];
@@ -325,18 +330,27 @@ dashboard::Snapshot gatherSnapshot(const AutonSelector& selector) {
 
     if (localizationConfig) {
         const LocalizationStatus status = getLocalizationStatus();
-        snapshot.localizationConfigured = true;
-        snapshot.estimator =
-            localizationConfig->estimator == LocalizationEstimator::KALMAN ? "KALMAN" : "MCL";
-        snapshot.mode = modeLabel(status.mode);
-        snapshot.state = stateLabel(status.state);
-        snapshot.tracking = status.state == LocalizationState::TRACKING;
-        if (status.state != LocalizationState::UNINITIALIZED) {
-            snapshot.positionSigma = std::sqrt(std::max(status.varianceX, status.varianceY));
-            snapshot.odometryOffset = status.odometryToLocalizedDistance;
+        // The service's configuration only changes while it is stopped, and a
+        // status is published only by the running service (stopping replaces it
+        // with an idle one). So if the generation is still the copy's after the
+        // status was read, the status was published under this configuration;
+        // otherwise skip localization for this frame and refetch on the next.
+        if (localizationConfigGeneration() != configCopyGeneration) {
+            localizationConfig.reset();
+        } else {
+            snapshot.localizationConfigured = true;
+            snapshot.estimator =
+                localizationConfig->estimator == LocalizationEstimator::KALMAN ? "KALMAN" : "MCL";
+            snapshot.mode = modeLabel(status.mode);
+            snapshot.state = stateLabel(status.state);
+            snapshot.tracking = status.state == LocalizationState::TRACKING;
+            if (status.state != LocalizationState::UNINITIALIZED) {
+                snapshot.positionSigma = std::sqrt(std::max(status.varianceX, status.varianceY));
+                snapshot.odometryOffset = status.odometryToLocalizedDistance;
+            }
+            snapshot.field = localizationConfig->field.segments;
+            addSensors(snapshot, *localizationConfig, configCopyGeneration, status, pose);
         }
-        snapshot.field = localizationConfig->field.segments;
-        addSensors(snapshot, *localizationConfig, status, pose);
     }
 
     snapshot.autonCount = selector.size();
@@ -372,10 +386,10 @@ void dashboardLoop() {
                 renderNow = true;
                 resumePending = false;
             }
-            if (!localizationConfig || nowMs - lastConfigRefreshMs >= kConfigRefreshMs) {
-                localizationConfig = getLocalizationConfig();
-                lastConfigRefreshMs = nowMs;
-            }
+            // Refetch the copy only when the service was reconfigured. The
+            // generation is an atomic, so checking it every frame is cheap.
+            if (!localizationConfig || configCopyGeneration != localizationConfigGeneration())
+                localizationConfig = getLocalizationConfigWithGeneration(configCopyGeneration);
             pollTouch(selector);
             pollController(selector);
 
