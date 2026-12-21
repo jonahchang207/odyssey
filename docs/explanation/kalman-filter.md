@@ -256,13 +256,17 @@ robot blocks the other.
 
 The shift also has to be steady, and each direction (within 20°, either way
 round) is judged on its own. Pairs along it must be seen on every one of the
-`recoverySteps` updates and agree with each other within what noise explains
-(2 sigma of the difference of two such distances); a pair that disagrees, or
-an update without one, starts that direction's count again. So a partner
-robot driving about never accumulates, and neither does a robot crossing a
-beam for fewer than `recoverySteps` updates. A pair on the other axis that
-comes and goes (a reading near its gate, a sensor leaving its range) doesn't
-disturb a direction that is counting. Once a direction makes the count, the
+`recoverySteps` updates, including the last, and agree with each other within
+what noise explains (2 sigma of the difference of two such distances); a pair
+that disagrees, or an update with pairs but none along it, starts that
+direction's count again. So a partner robot driving about never accumulates,
+and neither does a robot crossing a beam for fewer than `recoverySteps`
+updates. An update with no pair at all and nothing fused (every reading
+gated) says nothing against any direction: it counts toward the window
+without breaking a direction's count, so a pair that shows only on alternate
+updates still recovers. A pair on the other axis that comes and goes (a
+reading near its gate, a sensor leaving its range) doesn't disturb a
+direction that is counting. Once a direction makes the count, the
 estimate jumps by the least-squares shift over every pair of every direction
 that made it, which also averages out range noise; a direction still short of
 it waits for the next re-acquisition.

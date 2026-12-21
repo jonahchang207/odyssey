@@ -71,11 +71,12 @@ struct Config {
      * gated with one reading longer and one shorter than expected, both
      * implying the same shift of the robot, before the filter re-acquires.
      * The two must agree within 2 sigma of their combined range noise, and
-     * each direction is judged on its own: pairs along it must be seen on
-     * every one of those updates, and agree with each other within what
-     * noise explains, or its count starts again (a partner robot driving
-     * about, or crossing a beam for fewer updates). A pair on the other axis
-     * coming or going doesn't disturb it. The filter then moves the estimate
+     * each direction is judged on its own: pairs along it must agree with
+     * each other within what noise explains on every one of those updates,
+     * including the last, or its count starts again (a partner robot driving
+     * about, or crossing a beam for fewer updates). An update with no pair at
+     * all and nothing fused neither breaks the count nor ends it, and a pair
+     * on the other axis coming or going doesn't disturb it. The filter then moves the estimate
      * by the least-squares shift over every direction that made the count
      * and widens its uncertainty by the initial sigmas. Obstacles only ever
      * shorten readings, so a facing long and short pair that agree on the
@@ -242,8 +243,13 @@ class Filter {
         double directionX = 0;
         double directionY = 0;
         ShiftEquations equations;
-        /** consecutive updates with an agreeing pair along it */
+        /**
+         * consecutive updates it spans: each with an agreeing pair along it,
+         * or with no pair at all and nothing fused, which says nothing against it
+         */
         std::size_t updates = 0;
+        /** of those, how many in a row lately had no pair along it */
+        std::size_t unseen = 0;
         /** this update's verdict, worked out in weighFacingPairs() */
         bool seen = false;
         bool contradicted = false;
@@ -282,9 +288,11 @@ class Filter {
      * Add this step's pairs to the direction tracks: a pair that agrees with
      * its direction's track extends it, one that disagrees restarts it, and a
      * direction seen for the first time starts one. A track not seen this
-     * step ends. False if no pair this step is evidence of a shift
+     * step ends, unless the step had no pair at all and nothing fused
+     * (`idle`), which it spans. False if no pair this step is evidence of a
+     * shift
      */
-    bool weighFacingPairs();
+    bool weighFacingPairs(bool idle);
     /** forget the window and its direction tracks */
     void clearWindow();
     /** Run every gate on a reading at the current state and covariance. */

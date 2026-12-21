@@ -798,6 +798,24 @@ void testSteadyShiftWindow() {
           "a pair coming and going on one axis doesn't restart the window on the other (took " +
               std::to_string(xRecovered) + ")");
 
+    // the same shove with the front sensor out of range, so y has only a long
+    // reading, and the x pair blocked further on every other update: nothing
+    // fuses, and the updates without a pair must not stop x recovering
+    ekf::Filter gaps = settledAt(ekf::Config{}, sensors, offset);
+    int gapRecovered = 0;
+    for (int i = 1; i <= 60 && gapRecovered == 0; i++) {
+        std::vector<Observation> readings = readingsAt(shifted, sensors);
+        readings[0].range = 0;
+        if (i % 2 == 0)
+            readings[1].range -= 12;
+        gaps.step({}, readings, 0.05f);
+        if (std::fabs(gaps.pose().x - shifted.x) < 1)
+            gapRecovered = i;
+    }
+    check(gapRecovered > 0 && gapRecovered <= static_cast<int>(ekf::Config{}.recoverySteps),
+          "an x pair seen on every other update, with nothing fused between, recovers (took " +
+              std::to_string(gapRecovered) + ")");
+
     // a window of steady pairs broken by an update with no agreeing pair (both
     // short readings 7 in further off): the pairs before it don't move the
     // estimate on their own, and the next unbroken window recovers

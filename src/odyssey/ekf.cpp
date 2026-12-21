@@ -490,9 +490,27 @@ void Filter::ShiftEquations::add(const ShiftEquations &other) {
     by += other.by;
 }
 
-bool Filter::weighFacingPairs() {
+bool Filter::weighFacingPairs(bool idle) {
     if (pairs_.empty()) {
-        tracks_.clear();
+        if (!idle) {
+            tracks_.clear();
+            return false;
+        }
+        // Nothing fused and no pair at all (a pair that shows on alternate
+        // updates, say): no evidence against any direction, so each track
+        // spans the update without being seen on it. One whose last pair is
+        // a whole window back ends, so a window of long readings alone still
+        // widens on time
+        for (DirectionTrack &track : tracks_) {
+            track.seen = false;
+            track.updates++;
+            track.unseen++;
+        }
+        tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(),
+                                     [this](const DirectionTrack &track) {
+                                         return track.unseen + 1 >= config_.recoverySteps;
+                                     }),
+                      tracks_.end());
         return false;
     }
     // within 20 degrees of the track's direction, either way round
@@ -536,6 +554,7 @@ bool Filter::weighFacingPairs() {
                                  [](const DirectionTrack &track) { return !track.seen; }),
                   tracks_.end());
     for (DirectionTrack &track : tracks_) {
+        track.unseen = 0;
         if (track.contradicted) {
             track.equations = {};
             track.updates = 1;
@@ -603,26 +622,28 @@ StepStatus Filter::step(const mcl::OdometryDelta &delta,
     // also counts, but only widens the uncertainty: there is nothing to
     // measure a shift with. A lone long reading while other walls agree, such
     // as a person standing just outside the field, counts for nothing.
-    relinearizeGated(status);
-    findFacingPairs(gatedReadings_, pairs_);
-    const bool shifted = weighFacingPairs();
     bool gatedLong = false;
     for (const mcl::ObservationResult &result : results_)
         gatedLong = gatedLong || (result.rejection == mcl::ObservationRejection::RESIDUAL_GATE &&
                                   result.residual > 0 &&
                                   result.residual <= config_.maximumResidual);
-    if (shifted || (gatedLong && status.fusedCount == 0))
+    const bool onlyLong = gatedLong && status.fusedCount == 0;
+    relinearizeGated(status);
+    findFacingPairs(gatedReadings_, pairs_);
+    const bool shifted = weighFacingPairs(onlyLong);
+    if (shifted || onlyLong)
         longGatedSteps_++;
     else
         clearWindow();
     // Re-acquire once a direction's pairs have agreed for recoverySteps
-    // updates in a row, or, with no direction still being tracked, once the
-    // window has run that long on long readings alone (only widening). A
-    // direction still short of the count holds the window open, so one that
-    // restarted catches up instead of the window ending without it
+    // updates in a row, counted on an update with a pair along it, or, with
+    // no direction still being tracked, once the window has run that long on
+    // long readings alone (only widening). A direction still short of the
+    // count holds the window open, so one that restarted catches up instead
+    // of the window ending without it
     ShiftEquations steady;
     for (const DirectionTrack &track : tracks_)
-        if (track.updates >= config_.recoverySteps)
+        if (track.seen && track.updates >= config_.recoverySteps)
             steady.add(track.equations);
     const bool directionReady = steady.xx + steady.yy > 0;
     if (config_.recoverySteps > 0 &&
