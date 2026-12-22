@@ -101,7 +101,5 @@ depot branch.
 - Windows PowerShell 5.1: `Get-Content -Raw` + `Set-Content` corrupts UTF-8
   (em-dashes, emoji). Use `[System.IO.File]::ReadAllText/WriteAllText` with
   `UTF8Encoding($false)` instead.
-- `pros.exe` is pip-installed but not on PATH:
-  `$env:LOCALAPPDATA\Packages\PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0\LocalCache\local-packages\Python312\Scripts\pros.exe`
 - The git history was deliberately rewritten once (2026-06-09) to fix
   authorship — do not "restore" old refs/original backups.
